@@ -202,6 +202,23 @@ card action row is tight at 320 px.
   registered, because the worker fetches the file itself: also send
   `Network.setBypassServiceWorker { bypass: true }`. The row must then be absent and
   `#drivePos` still in place.
+- **Driving 🧭 Optimize needs a district, a stubbed Google, and a real press.** Five
+  things save time. (1) Put the district in the browser through the app's own code:
+  `import('/js/roadpack.js')`, then `downloadPack((await fetchManifest())[0])`. It is
+  ~74 MB from localhost and takes a few seconds. (2) Intercept with `Fetch.enable`
+  pattern `*` and continue only `http://localhost:8731`, so `maps.googleapis.com`,
+  `routes.googleapis.com` and `openrouteservice.org` are answered by the script and
+  counted. A fulfilled answer needs `Access-Control-Allow-Origin: *`. Send
+  `Network.setBypassServiceWorker { bypass: true }` first. (3) A hold is
+  `Input.dispatchMouseEvent` `mousePressed`, a 2.4 s wait, then `mouseReleased` on the
+  button's centre; a tap is the same with no wait. Then click `#wlStartMuster` on the
+  sheet. `#wlStartAskTitle` holds the line that says which sources the run will use.
+  (4) Headless has no GPS: `Browser.grantPermissions` + `Emulation.setGeolocationOverride`
+  gives the gate a centre, else the run waits ~10 s on the fix. (5) "No signal" is
+  `Network.emulateNetworkConditions { offline: true }`, which also sets
+  `navigator.onLine`; seed two pinned orders or the offline gate refuses the tap. Find
+  real addresses for the district with
+  `route.geocodeOne(text, centre, null, null, null, { offlineOnly: true })` in the page.
 - Find dates that actually have data via `action=pins&from=&to=` before driving date
   pickers.
 - `status:"DONE"` stops never render anywhere — a day holding only DONE markers

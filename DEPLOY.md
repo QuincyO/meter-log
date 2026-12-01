@@ -461,9 +461,13 @@ straight lines. It backs up **both** lookups:
   (local Nominatim, planner only, if configured →) Google →
   **ORS** → park. A `REQUEST_DENIED`/over-quota Google key (or a plain miss)
   retries the address on ORS before parking it. A pack that doesn't know the
-  street falls through to the rest of the ladder — **except on the phone's
-  Optimize tap**, which is fully offline and parks the order instead; on the
-  phone only the hold geocodes online.
+  street falls through to the rest of the ladder. That is the planner and the
+  Settings home pin. **The phone's Optimize asks Google first on both presses**
+  (since 2026-12-01): Google → offline district pack → ORS (**hold only**; a tap
+  never reaches ORS) → park. Google's daily geocoding cap is shared by every
+  phone; once it is spent, or with no signal, the pack answers and the toast says
+  so. A Google "no match" is remembered on the order for the day, so an address
+  nobody can place costs one lookup a day, not one per press.
 - **Road matrix:** **offline district pack (phone, when one covers the run)** →
   Google Routes (phone) / local OSRM (planner) → **ORS** →
   straight-line. ORS's hosted matrix is one free call, capped at ~3,500

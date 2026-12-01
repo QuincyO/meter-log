@@ -298,10 +298,10 @@ export function initWorklistAddressFill(opts){
   if(saveBottom){ saveBottom.classList.remove('hide'); saveBottom.onclick = save; }
 
   // ── Look up online ────────────────────────────────────────────────────────
-  // One order, one request to Google, because this button was pressed. The
-  // offline map answers first everywhere else (a tap is offline; even a hold
-  // takes the offline answer when there is one), so an address it answers badly
-  // had no way to a better pin except typed coordinates. Built here, with
+  // One order, one request to Google, because this button was pressed. An order
+  // that already has a pin is never asked about again by Optimize, so a pin the
+  // offline map got wrong had no way to a better one except typed coordinates.
+  // (Optimize asks Google first about a NEW address since 2026-12-01.) Built here, with
   // classes the stylesheet already has, so it needs nothing from index.html and
   // an older index.html gets it too. Offered only when the caller can do both
   // halves: look up, and pin what was picked.

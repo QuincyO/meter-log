@@ -968,9 +968,11 @@ The frontends and the spine communicate over a single JSON-over-HTTP protocol, a
 - **The phone measures its own roads now — and the press picks the ladder.**
   There are three entry points into `optimizeRoute` and each has its own order:
   **phone tap** = road graph → straight-line (free, offline, never a network
-  matrix, and its addresses come from the pack's index only); **phone hold** (2s) = Google Routes → ORS → straight-line, with the
+  matrix); **phone hold** (2s) = Google Routes → ORS → straight-line, with the
   road graph **skipped outright** (`opts.noLocalGraph`); **planner** = local OSRM
-  → ORS → straight-line (`opts.osrmUrl`, never Google). `js/roadgraph.js` is a
+  → ORS → straight-line (`opts.osrmUrl`, never Google). **The press picks the ROADS
+  only. Addresses are looked up the same way on both presses, Google first** (the
+  address paragraph below). `js/roadgraph.js` is a
   pure, DOM-free router over a downloaded district pack and returns the **same
   `{D, T}` shape `osrmMatrix` does**; keep that contract or every caller
   downstream breaks. Five traps:
@@ -989,13 +991,40 @@ The frontends and the spine communicate over a single JSON-over-HTTP protocol, a
   (5) **the hold is refused offline** (`optimizeRouteHandler` in `js/worklist.js`)
   — it skips the pack by definition, so with no signal it can measure nothing at
   all. The toast has to point at the tap that would have worked. The pack also carries an **address
-  index** (v2), wired into `geocodeOne` as provider −1 ahead of Nominatim/Google/ORS.
-  **On a TAP it is the only geocoder** (`opts.offlineGeocode` → `geocodeOne`'s
-  `offlineOnly`; `homePin`/`crewStartPin` take the press too): a miss parks the order
-  rather than falling through. Owner's decision, 2026-11-16, after taps that fell
-  through on index misses had spent both the Google (300/day cap) and ORS daily
-  geocoding quotas and the toast blamed the Google key. On the hold, the planner and
-  the Settings home pin a miss still falls through, so there it is an accelerator.
+  index** (v2). On the planner and the Settings home pin it is provider −1 in
+  `geocodeOne`, ahead of Nominatim/Google/ORS, and a miss falls through.
+  **On the phone's Optimize, both presses ask GOOGLE FIRST and the index is the
+  backup** (owner's decision, 2026-12-01; `geocodeOne` `opts.googleFirst`, sent as
+  `optimizeRoute` `opts.geocodeGoogleFirst`; `homePin`/`crewStartPin` follow the
+  press through `worklist.js pressLookup`). The ladder: Google → the district index
+  → ORS on a hold only → park. Six things to keep:
+  (1) **any Google non-answer goes to the index**: no signal, a timeout, a refused
+  key, the daily cap spent, or no match. An order parks only when neither map has it;
+  (2) **a ROUGH Google answer loses to the index.** Rough is `GEOMETRIC_CENTER` or
+  `APPROXIMATE` on the first in-radius hit (the answers Look up online marks "not
+  this number"). The index's answer wins, its pick-a-town question included, and
+  Google's rough pin is kept only when the index has nothing;
+  (3) **the first lookup that finds Google unreachable ends Google for the run**
+  (`run.googleDown`, per-run state owned by `geocodeAll`, never module state).
+  `googleHits` has an 8 s timeout for the same reason: `fetch` has none, and a
+  dead-signal run would wait on every order;
+  (4) **a Google "no match" is remembered on the order for the day**
+  (`geoGoogleMiss`, `<date>|<address text>`, phone-only). This and (3) are what stop
+  the quota burn below coming back: an order nobody can place is asked about on
+  every press. Don't remove either without the owner;
+  (5) **a tap never falls through to ORS** (`noOrs`); a hold may, last;
+  (6) **`worklist.js` asks for this ladder only when `routeMod.GEOCODE_GOOGLE_FIRST`
+  is there** (namespace + check). Beside an older cached `route.js` the new options
+  mean nothing and its default ladder sends every index miss online, so there the
+  tap sends the old `opts.offlineGeocode` and stays offline only. That option
+  (`geocodeOne`'s `offlineOnly`) outranks `googleFirst` and must stay for the same
+  reason in the other direction: an older `worklist.js` still sends it.
+  **History.** From 2026-11-16 to 2026-12-01 the tap was fully offline, addresses
+  included: taps that fell through on index misses had spent both the Google
+  (300/day cap, shared by every phone) and ORS daily geocoding quotas, and the toast
+  blamed the Google key. The cap is still shared. Once it is spent every press uses
+  the index for the rest of the day, and the toast says "Google not reachable — N
+  addresses from the offline map".
   `tests/route-offline-geocode.test.mjs`.
   **A locality tag is a municipality, not a road** (field report 2026-11-18). The index
   used to place a number once per locality and clamp it to that locality's last point
@@ -1026,9 +1055,9 @@ The frontends and the spine communicate over a single JSON-over-HTTP protocol, a
   that can leave a miss.** "33 Caverhill Cres, Middlesex Centre" is in Komoka; the
   map has no Caverhill Cres there, only one in Milton, 119 km from the nearest
   Middlesex Centre point, and the order was pinned in Milton with any town typed. A
-  miss is the better answer: the order is set aside and a hold looks it up online,
-  which a pin in the wrong town never allowed (the offline answer comes first even on
-  a hold). The reach is wide because the crew names a rural address by its nearest
+  miss is the better answer than a pin in the wrong town: the order is set aside,
+  or since 2026-12-01 takes Google's rough pin when Google had one (a new address
+  is asked of Google first on both presses, and the index is the backup). The reach is wide because the crew names a rural address by its nearest
   community. A town the map has no point for is still ignored. The postal code is
   not read: the pack holds none;
   (4) **only an estimate is moved onto the named road.** An exact match is the house.
@@ -1261,9 +1290,9 @@ The frontends and the spine communicate over a single JSON-over-HTTP protocol, a
   addresses" with a picked queue, and **a review that changed nothing does not run
   `onDone`**. `afterAddressFill` re-writes the list order and, with a locked stop,
   the schedule; looking and leaving must not; (e) the note for a shared pin does not
-  say "retype it". The same text gets the same pin back from the same lookup, and the
-  offline answer comes first even on a hold, so the automatic path never asks Google
-  about an address the district index answers badly. What moves such a pin is a
+  say "retype it". The same text gets the same pin back from the same lookup, and an
+  order that has a pin inside the radius is never asked about again by Optimize,
+  whichever map the pin came from. What moves such a pin is a
   corrected address, typed coordinates, or **🌐 Look up online** on that screen.
   (**Do not add a "finish the street you are passing" rule to `pickDay` without new
   evidence.** It was asked for and measured on 2026-11-23 over 28 real lists: every
@@ -1281,8 +1310,9 @@ The frontends and the spine communicate over a single JSON-over-HTTP protocol, a
   Google's wording kept as `geoLabel`; the pin is **not** an `exactPin`, so Clear
   map pins drops it and the offline map answers it again as before; the button is
   built in JS with existing classes (no new markup), and `lookupOnline` is reached
-  by namespace. It does not change `geocodeOne`: a tap is still offline, and a hold
-  still takes the offline answer first. (4) Each day row's end time and the flat-out line under the rows
+  by namespace. It does not go through `geocodeOne`. (When it was added, a tap was
+  offline and a hold took the offline answer first. Since 2026-12-01 both presses
+  ask Google first about a NEW address, so the button is for pins already there.) (4) Each day row's end time and the flat-out line under the rows
   (`dayEndText`, `flatOutText`, fed by `opts.dayPlan` from `worklist.js`) are **display
   only; never a sizing input**: nothing from them reaches the target, `counts[]`/`capFor`
   or the Optimize solve. The view reaches `dayEndEstimate`/`flatOutPerDay` through

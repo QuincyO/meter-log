@@ -24,6 +24,12 @@ the repo, and are not listed.
 > In Obsidian: `Ctrl+O` and type a date to jump straight to a day, or open a row below.
 > The vault root is the repo root, so every page here is a real note.
 
+## 2026-12
+
+| Day                                   | What shipped                                                       |
+| ------------------------------------- | ------------------------------------------------------------------ |
+| [2026-12-01](changelog/2026-12-01.md) | **Optimize looks new addresses up on Google first, on a tap and on a hold.** The downloaded map is the backup: it answers when Google can't be reached, has no match, or only finds the street. The press now decides the road distances only. An address Google has no match for is not asked about again that day, and a tap still never uses ORS. |
+
 ## 2026-11
 
 | Day                                   | What shipped                                                       |

@@ -153,10 +153,13 @@ test('an online lookup hands back Google\'s answers, nearest the present pin fir
   } finally { globalThis.fetch = real; }
 });
 
-test('the automatic lookup still takes the offline answer first; only the button skips it', async () => {
+test('the default lookup still takes the offline answer first; the button asks Google alone', async () => {
+  // "Default" is the planner and the Settings home pin. Since 2026-12-01 an
+  // Optimize press asks Google first (tests/route-offline-geocode.test.mjs); the
+  // button is still the only thing that asks Google and nothing else.
   const { readFileSync } = await import('node:fs');
   const src = readFileSync(new URL('../js/route.js', import.meta.url), 'utf8');
-  const one = src.slice(src.indexOf('export async function geocodeOne('), src.indexOf('export function coordsFromText('));
+  const one = src.slice(src.indexOf('export async function geocodeOne('), src.indexOf('function googleUnreachable('));
   assert.ok(one.indexOf('offlineGeocode(text, center)') < one.indexOf('googleGeocode(text, center)'));
   assert.match(one, /if\(opts && opts\.offlineOnly\) return null;/);
   const online = src.slice(src.indexOf('export async function lookupOnline('));

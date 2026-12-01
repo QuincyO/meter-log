@@ -237,12 +237,16 @@ Tap **🧭 Optimize route** to put the pending orders in the best driving order 
   the message. This is deliberate: without the map the app can only measure
   straight-line distances, which puts your orders in an order that ignores rivers,
   dead ends and bridges and gives you no way of knowing it did.
-- **A tap is the everyday press, and it is free.** With the map downloaded it
-  measures real roads with no signal at all — no data, no cost, works on the water.
-  It finds addresses on the downloaded map too, and **only** there: an address the
-  map doesn't know is set aside as **not on the offline map** rather than looked up
-  online. Fix the address (add the town, check the spelling), or hold Optimize once
-  to look it up online — after that it has its pin and taps keep it.
+- **A tap is the everyday press.** With the map downloaded it measures real roads
+  on the phone — no signal needed for that part, and no cost.
+- **New addresses are looked up on Google first, on a tap and on a hold.** When
+  Google can't be reached (no signal, or the day's lookups are used up), has no
+  match, or only finds the street and not the house, the downloaded map is asked
+  instead. So a tap with no signal still works: it finds the addresses on the
+  downloaded map. An order is set aside as **parked** only when neither can place
+  it — fix the address (add the town, check the spelling) and optimize again. When
+  the downloaded map had to stand in for Google, the message after the run says so.
+  An order that already has a pin is not looked up again.
 - **Holding it for two seconds** looks the road distances up over the internet
   instead of using your downloaded map. That is the one to use when the offline map
   routes you somewhere odd — it doesn't know about no-left-turns and one-way streets
@@ -329,7 +333,7 @@ Tap **🧭 Optimize route** to put the pending orders in the best driving order 
 - **🗺 Map** (first button in the town row) shows the towns as lettered pins on a map, with the nearest one highlighted in orange and a blue dot for you. Tap a pin or its button to choose it.
 - **Use nearest town for all**: when orders are waiting on a town, a box at the top of the list pins each one to its ★ nearest town in one tap. An order with no ★ is left for you to pick.
 - **Typing the town is optional.** `8583 Falconbridge Dr`, `8583 Falconbridge Dr, Glencoe` and `8583 Falconbridge Dr Glencoe` all work. The house number decides where on the road the pin goes; the town only helps when two different roads share the name. Do type it when the same street is also in a bigger town nearby: `6 York St, Delaware` goes to Delaware, and without the town it can go to York St in London if that is nearer your phone. A postal code on the end does no harm, but the downloaded map does not read it. If the downloaded map has that street only in a town far from the one you typed, the order is set aside as **not on the offline map**; hold Optimize to look it up online.
-- **📍 Clear map pins** (near the bottom of the worklist) is for when orders have been put in the wrong town. It removes the map pin from every order still to do, and the next **Optimize** looks each address up again. The town on each address stays. If you typed a town and the app wrote a different one over it, yours is put back. An order that says the wrong town still has to be retyped with the right one. Pins you typed as coordinates and orders already logged are left alone. An address the downloaded map does not have is set aside after the clear; hold Optimize to look those up online.
+- **📍 Clear map pins** (near the bottom of the worklist) is for when orders have been put in the wrong town. It removes the map pin from every order still to do, and the next **Optimize** looks each address up again. The town on each address stays. If you typed a town and the app wrote a different one over it, yours is put back. An order that says the wrong town still has to be retyped with the right one. Pins you typed as coordinates and orders already logged are left alone. With signal, the next Optimize looks every cleared address up on Google again, one lookup each out of the 300 a day all the phones share; with no signal it uses the downloaded map.
 - **The app fills in the town for you.** A moment after Optimize, each order it found gets its town added, like `8583 Falconbridge Dr, Mount Brydges`, and a toast says how many addresses were updated. Your house number is never changed and the pin does not move. With no signal it uses the town from the downloaded map and corrects it the next time you optimize with signal. On the Log screen, the **Keep planned / Use GPS** box now only appears when the house number or street is different, not when only the town is.
 - **A number the map doesn't have** is placed between the numbers it does have, on the road. Two different addresses never share a pin unless the map has run out of road. If two do, optimize once more — the app looks those up again by itself.
 - If the road distances couldn't be fetched, the finished message says **why** (for example the map key was rejected) and the route is planned on straight-line distances instead — still usable, just blind to rivers and detours.
@@ -703,7 +707,7 @@ The app is built for zero bars — the honest rule is: **keep logging, ignore th
 - The app itself opens offline once it's been loaded on the phone one time.
 - Stops, downtime, edits, removals, the worklist, the end-of-day close, and the PDF all work offline. Saves say "— will sync when online" and the status pill counts what's waiting.
 - Syncing is automatic when signal returns; nothing is lost if the phone stays offline all day.
-- The only things that genuinely need signal: worklist **⇪ Upload / ⇩ Download**, looking up stops older than your cached week, fresh map tiles on the Map page, and **holding** 🧭 Optimize route (a tap works offline). They just toast "Offline" and wait — nothing breaks.
+- The only things that genuinely need signal: worklist **⇪ Upload / ⇩ Download**, looking up stops older than your cached week, fresh map tiles on the Map page, and **holding** 🧭 Optimize route (a tap works offline, finding addresses on the downloaded map). They just toast "Offline" and wait — nothing breaks.
 
 ### Offline road map
 
@@ -713,7 +717,7 @@ The app is built for zero bars — the honest rule is: **keep logging, ignore th
 - A **↻** means the office published a newer or bigger version of a district you already have — download it again to pick it up.
 - You can keep **more than one** district on the phone. Optimize works out which one covers the day you're routing and uses it, so there's nothing to switch when you move between areas.
 - **Drop** deletes the district you're using. Routes fall back to straight-line estimates until you download one again.
-- Holding **🧭 Optimize route** deliberately **ignores** your downloaded map and looks the roads (and any address the map couldn't find) up online instead — that's the second opinion for when the offline map sends you a strange way round. Everything else uses the map on the phone.
+- Holding **🧭 Optimize route** deliberately **ignores** your downloaded map for the roads and looks them up online instead — that's the second opinion for when the offline map sends you a strange way round. Addresses are looked up the same way on a tap and a hold: Google first, the downloaded map when Google can't be reached or can't find the house.
 - A district the office removes stays on your phone and keeps working; it just won't be in the list to download any more.
 
 ---

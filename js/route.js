@@ -50,6 +50,17 @@ const ORS_MATRIX_MAX  = 3500;
 // Google allows ~50 geocodes/sec; the small gap just keeps a 189-address run
 // polite and the progress line readable.
 const GEOCODE_MS    = 120;
+// One Google address lookup may take this long before it counts as "no signal".
+// fetch() has no timeout of its own, and on thin signal a 30-order list would
+// otherwise sit on each address in turn.
+const GOOGLE_GEOCODE_TIMEOUT_MS = 8000;
+
+// This module knows the Google-first address ladder (geocodeOne opts.googleFirst,
+// optimizeRoute opts.geocodeGoogleFirst). worklist.js reads it by namespace before
+// asking for that ladder: beside an OLDER cached route.js the new options would be
+// ignored and every tap would fall through offline → Google → ORS, which is the
+// quota burn of 2026-11-16. Without this flag it sends the old opts.offlineGeocode.
+export const GEOCODE_GOOGLE_FIRST = true;
 
 // Matrix guardrails. One computeRouteMatrix request caps at 625 elements
 // (origins × destinations), so an N×N matrix is tiled from BLOCK×BLOCK chunks.
@@ -136,9 +147,20 @@ function medianCenter(items){
 // below look the address TEXT up, and once the nearest house has been written
 // over the coordinates (worklist.js confirmFoundAddresses) the text is no longer
 // where the order is: a re-lookup would move roadside equipment onto a house.
-async function geocodeAll(items, onProgress, center, geoUrl, offlineOnly = false){
+//
+// `mode` picks the ladder geocodeOne runs (see there): { offlineOnly } is the old
+// fully-offline tap, { googleFirst, noOrs } the phone's two presses since
+// 2026-12-01, and {} the planner's offline → Nominatim → Google → ORS.
+// Returns the run's state: { googleDown, offlineCovered }.
+async function geocodeAll(items, onProgress, center, geoUrl, mode = {}){
   let done = 0;
   const shared = sharedPinIds(items);
+  // One object for the whole run. googleDown is set by the first lookup that
+  // finds Google unreachable (no signal, a timeout, a refused or spent key), and
+  // every address after it goes straight to the district index: one failure is
+  // enough, or a dead-signal run waits out a timeout per order.
+  const run = { googleDown: false, googleNone: false, offlineCovered: 0 };
+  const today = localDate();
   for(const item of items){
     const c = coordsOf(item);
     const stale = !item.exactPin && !!(c && center && haversine(c, center) > GEO_RADIUS_KM * 1000);
@@ -152,8 +174,16 @@ async function geocodeAll(items, onProgress, center, geoUrl, offlineOnly = false
         geoFail: false, geoAmbig: undefined, updatedAt: stamp() }));
     }
     if(!c || stale){
+      // Google said "no such address" for this exact text earlier today: don't
+      // spend another lookup on it. An order nobody can place is asked about on
+      // EVERY press, and that is what emptied the shared daily cap on 2026-11-16.
+      // The key holds the text, so a corrected address is asked about again.
+      const missKey = today + '|' + String(item.address || '').trim();
+      run.googleNone = false;
       const hit = await geocodeOne(item.address, center, geoUrl, geoProvenance, onProgress,
-        { offlineOnly });
+        { offlineOnly: !!mode.offlineOnly, googleFirst: !!mode.googleFirst, noOrs: !!mode.noOrs,
+          skipGoogle: item.geoGoogleMiss === missKey, run });
+      if(run.googleNone) item.geoGoogleMiss = missKey;
       if(hit && !hit.ambig){
         item.lat = hit.lat; item.lng = hit.lng; item.geoSource = hit.source || '';
         item.geoFail = false; item.geoAmbig = undefined;
@@ -173,6 +203,8 @@ async function geocodeAll(items, onProgress, center, geoUrl, offlineOnly = false
       await idb.put('worklist', Object.assign({}, stored, {
         lat: item.lat, lng: item.lng, geoFail: item.geoFail, geoAmbig: item.geoAmbig,
         geoSource: item.geoSource, geoLabel: item.geoLabel, exactPin: item.exactPin,
+        // Phone-only, like geoSource: worklist.js wireShape is an allow-list.
+        ...(item.geoGoogleMiss ? { geoGoogleMiss: item.geoGoogleMiss } : {}),
         updatedAt: stamp() }));
       await sleep(GEOCODE_MS);
     } else {
@@ -181,11 +213,13 @@ async function geocodeAll(items, onProgress, center, geoUrl, offlineOnly = false
     }
     onProgress && onProgress({ phase:'geocode', done: ++done, total: items.length });
   }
+  return run;
 }
 
 // A stored pin that another address also sits on (sharedPinIds) is asked about
-// again, and ONLY of the district index: it is free and local, so a tap stays
-// offline and no quota is spent second-guessing a pin. This is what repairs a
+// again, and ONLY of the district index: it is free and local, so no quota is
+// spent second-guessing a pin (true on both presses, whatever ladder a NEW
+// address takes). This is what repairs a
 // list pinned before 2026-11-18, when every number past the end of a town's
 // range landed on that town's last address point — otherwise the fix would
 // reach new orders only, and the bad pins would have to be retyped one by one.
@@ -207,8 +241,10 @@ async function repinShared(item, c, center){
 // (the desktop planner's local, zero-API path), then Google, then
 // OpenRouteService (config.js ORS_API_KEY, blank = disabled) — so a local miss
 // or a rejected/over-quota Google key still resolves instead of parking every
-// order. Phone-side callers pass no geoUrl, so they stay Google→ORS exactly as
-// before. With a center the search is biased to a
+// order. That is the DEFAULT ladder (the planner, the Settings home pin). The
+// phone's Optimize presses ask for a different one, Google first with the
+// district index as the backup: see opts.googleFirst below.
+// With a center the search is biased to a
 // GEO_RADIUS_KM box around it, but the provider bounds are a SOFT bias only
 // (never a hard filter), so the local haversine gate in pickBest() is what
 // actually gates: an out-of-circle result can only park an order, never keep a
@@ -238,11 +274,32 @@ function providerEvent(onProgress, activity, provider, status){
   onProgress && onProgress({ phase:'provider', activity, provider, status });
 }
 
+// opts.googleFirst: the PHONE's ladder on both Optimize presses (owner's decision,
+// 2026-12-01, reversing the fully-offline tap of 2026-11-16). Google is asked
+// first; the district index is the backup, and an order parks only when neither
+// can place it:
+//   1. Google — unless the phone is offline, this run already found Google
+//      unreachable (opts.run.googleDown), or Google already said "no match" for
+//      this text today (opts.skipGoogle; see geocodeAll);
+//   2. a PRECISE Google answer, or its pick-a-town list, is the answer;
+//   3. else the district index, whose answer wins — its pick-a-town question
+//      included, because a tie between towns is the installer's to settle;
+//   4. else Google's ROUGH pin, if it had one (a street centre or a town: the
+//      answers Look up online marks "not this number");
+//   5. else OpenRouteService, unless opts.noOrs. The TAP passes noOrs: it never
+//      spent the ORS quota before and still does not. The hold does not.
+// opts.run is geocodeAll's per-run state. A caller with one address to ask
+// (worklist.js homePin / crewStartPin) passes none and gets a fresh one.
+// opts.offlineLookup replaces the district lookup; the tests use it, because node
+// has no IndexedDB to hold a pack.
+//
 // opts.offlineOnly: the district's address index and nothing else — a miss is a
-// miss and the order parks. The phone's Optimize TAP passes it: a tap is fully
-// offline (owner's decision, 2026-11-16), and an index miss that fell through to
-// Google and ORS on every tap is how a day's quota on both went in one afternoon.
-// The hold, the planner and the Settings home pin leave it off.
+// miss and the order parks. This was the phone's Optimize TAP from 2026-11-16 to
+// 2026-12-01, and an older cached worklist.js still sends it, so it stays and it
+// outranks googleFirst.
+//
+// With neither option the ladder is the one below, district index first: the
+// desktop planner and the Settings home pin.
 export async function geocodeOne(address, center, geoUrl, stats=null, onProgress=null, opts={}){
   const text = String(address || '').trim();
   if(!text) return null;
@@ -250,6 +307,8 @@ export async function geocodeOne(address, center, geoUrl, stats=null, onProgress
   // provider, no quota, no radius gate (that gate is for a geocoder's guess).
   const typed = coordsFromText(text);
   if(typed) return { lat: typed.lat, lng: typed.lng, label: text, source: 'coords' };
+  if(opts && opts.googleFirst && !opts.offlineOnly)
+    return geocodeGoogleFirst(text, center, stats, onProgress, opts);
   const tryProvider = async (provider, lookup) => {
     if(stats) stats[provider].attempted++;
     providerEvent(onProgress, 'geocoding', provider, 'attempted');
@@ -262,11 +321,10 @@ export async function geocodeOne(address, center, geoUrl, stats=null, onProgress
     providerEvent(onProgress, 'geocoding', provider, 'missed');
     return null;
   };
-  // Provider −1 (phone): the downloaded district's own address index. Tried
-  // before anything on the network — it is free, instant, and works with the
-  // radio off, which is what finally makes Optimize fully offline. A miss just
-  // falls through to the providers below exactly as before, so a thin OSM area
-  // still geocodes when there's signal.
+  // Provider −1: the downloaded district's own address index. Tried before
+  // anything on the network on THIS ladder — it is free, instant, and works with
+  // the radio off. A miss just falls through to the providers below, so a thin
+  // OSM area still geocodes when there's signal.
   const offline = await tryProvider('offline', () => offlineGeocode(text, center));
   if(offline) return offline;
   if(opts && opts.offlineOnly) return null;
@@ -281,6 +339,72 @@ export async function geocodeOne(address, center, geoUrl, stats=null, onProgress
   if(ORS_API_KEY){
     const o = await tryProvider('ors', () => orsGeocode(text, center));
     if(o){ orsGeoUsed = true; if(geoUrl) geoFellBack = true; return o; }
+  }
+  return null;
+}
+
+// A Google error that means "Google cannot be asked right now", as opposed to
+// "Google has no answer for this address": the request never came back (no
+// signal, or the timeout in googleHits), the server refused it, or the key is
+// rejected or out of quota. Any of these ends Google for the rest of the run.
+function googleUnreachable(error){
+  return error === 'network' || /^HTTP /.test(error)
+    || /^(REQUEST_DENIED|OVER_QUERY_LIMIT|OVER_DAILY_LIMIT)$/.test(error);
+}
+
+// The opts.googleFirst ladder — see geocodeOne for the rule and its reasons.
+// The Google step is counted by hand, not through a tryProvider: a rough Google
+// answer that the district index then beats was asked but did not resolve the
+// address, and the provenance must not say both did.
+async function geocodeGoogleFirst(text, center, stats, onProgress, opts){
+  const run = opts.run || {};
+  const note = (provider, status) => {
+    if(stats && stats[provider] && status !== 'missed') stats[provider][status]++;
+    providerEvent(onProgress, 'geocoding', provider, status);
+  };
+  const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+  // Did Google fail to be ASKED (as opposed to asked and beaten)? Then a pin from
+  // the district index is the backup doing its job, and the run says so.
+  let unasked = !online || !!run.googleDown;
+  let rough = null;
+  if(online && !run.googleDown && !opts.skipGoogle){
+    note('google', 'attempted');
+    const res = await googleHits(text, center);
+    if(res.error){
+      if(googleUnreachable(res.error)){ run.googleDown = true; unasked = true; }
+    } else if(!res.hits.length){
+      run.googleNone = true;                 // ZERO_RESULTS: remembered for the day
+    } else {
+      const hit = pickBest(res.hits, center);
+      // pickBest keys on the first hit inside the circle; so does this.
+      const first = res.hits.find(h => !(center && haversine(h, center) > GEO_RADIUS_KM * 1000));
+      if(hit && !(first && /^(GEOMETRIC_CENTER|APPROXIMATE)$/.test(first.kind || ''))){
+        note('google', 'resolved');
+        return { ...hit, source: 'google' };
+      }
+      rough = hit;
+    }
+    // A rough answer is settled below: it resolves only if the district has nothing.
+    if(!rough) note('google', 'missed');
+  }
+  note('offline', 'attempted');
+  const offline = await (opts.offlineLookup || offlineGeocode)(text, center);
+  if(offline){
+    if(rough) note('google', 'missed');
+    note('offline', 'resolved');
+    if(unasked) run.offlineCovered = (run.offlineCovered || 0) + 1;
+    return { ...offline, source: 'offline' };
+  }
+  note('offline', 'missed');
+  if(rough){
+    note('google', 'resolved');
+    return { ...rough, source: 'google' };
+  }
+  if(!opts.noOrs && ORS_API_KEY && online){
+    note('ors', 'attempted');
+    const o = await orsGeocode(text, center);
+    if(o){ orsGeoUsed = true; note('ors', 'resolved'); return { ...o, source: 'ors' }; }
+    note('ors', 'missed');
   }
   return null;
 }
@@ -416,8 +540,12 @@ async function googleHits(text, center){
     url += `&bounds=${encodeURIComponent(
       `${center.lat - dLat},${center.lng - dLng}|${center.lat + dLat},${center.lng + dLng}`)}`;
   }
+  // A lookup that has not answered in GOOGLE_GEOCODE_TIMEOUT_MS is "no signal",
+  // the same as one that failed outright: `error: 'network'`.
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), GOOGLE_GEOCODE_TIMEOUT_MS) : null;
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, ctl ? { signal: ctl.signal } : undefined);
     if(!res.ok){ console.warn('Geocode failed: HTTP', res.status); return { hits: [], error: 'HTTP ' + res.status }; }
     const data = await res.json();
     // status covers ZERO_RESULTS, OVER_QUERY_LIMIT (the daily quota cap that
@@ -439,15 +567,17 @@ async function googleHits(text, center){
     }).filter(Boolean);
     return { hits, error: '' };
   } catch { return { hits: [], error: 'network' }; }
+  finally { if(timer) clearTimeout(timer); }
 }
 
 // ONE address, asked of Google and of nothing else, because the installer pressed
 // a button for it (the address screen's "Look up online"; owner's request,
-// 2026-11-23). It exists because the automatic path cannot reach Google for an
-// address the district index answers badly: geocodeOne takes the offline answer
-// first, even on a hold, and a pin inside the radius is never asked about again.
+// 2026-11-23). It exists because the automatic path never asks again about an
+// order that has a pin inside the radius, whichever map the pin came from.
 // "8 Wellington St" and "95 Wellington St" sat on one offline point with no way
-// off it but typed coordinates.
+// off it but typed coordinates. (Until 2026-12-01 the automatic path also took
+// the offline answer first; a NEW address now goes to Google first on both
+// presses, so this button is for the pins that are already there.)
 //
 // Nothing is chosen here. Up to three answers come back, the nearest to `near`
 // (the order's present pin) first, each with how far it is from that pin and what
@@ -1820,12 +1950,18 @@ export function travelLookup(measure){
 // ladder. Nothing sets it on the planner (opts.osrmUrl already excludes the
 // graph); it is the PHONE's two-second hold on 🧭 Optimize — the deliberate
 // second opinion, because the pack carries no turn restrictions and Google does.
-// So the phone's two presses are: tap = {straightLine:true, offlineGeocode:true}
-// (graph, else crow-flies; addresses from the district index only) and
-// hold = {noLocalGraph:true} (Google → ORS → straight-line).
+// So the phone's two presses are: tap = {straightLine:true} (graph, else
+// crow-flies) and hold = {noLocalGraph:true} (Google → ORS → straight-line).
+// The press decides the ROAD source only. Addresses are looked up the same way on
+// both since 2026-12-01:
+// opts.geocodeGoogleFirst: Google first, the district's address index as the
+// backup (geocodeOne's opts.googleFirst — the rule and its reasons are there).
+// opts.geocodeNoOrs: with it, never fall through to OpenRouteService for an
+// address. The tap sends it; the hold does not.
 // opts.offlineGeocode: geocode from the district's address index only — an
 // address it can't place parks instead of going to Google/ORS (geocodeOne's
-// opts.offlineOnly). The tap is fully offline; see geocodeOne.
+// opts.offlineOnly). The tap sent this from 2026-11-16 to 2026-12-01; an older
+// cached worklist.js still does, and it outranks geocodeGoogleFirst.
 // opts.startFromCurrent: request a fresh phone fix as a one-run route start.
 // With home it fixes both ends; without home the route end remains open. A
 // missing/denied fix falls back to the legacy anchor and sets startFallback.
@@ -1886,7 +2022,9 @@ export async function optimizeRoute(pendingItems, onProgress, home, opts = {}){
   let gate = gps || med || home || null;
   if(gps && med && haversine(gps, med) > GEO_RADIUS_KM * 1000) gate = med;
 
-  await geocodeAll(pendingItems, onProgress, gate, opts.geocodeUrl, !!opts.offlineGeocode);
+  const geoRun = await geocodeAll(pendingItems, onProgress, gate, opts.geocodeUrl, {
+    offlineOnly: !!opts.offlineGeocode,
+    googleFirst: !!opts.geocodeGoogleFirst, noOrs: !!opts.geocodeNoOrs });
 
   // Post-geocodeAll invariant: every pending item is either located (coords,
   // no flags) or parked with exactly one of geoFail/geoAmbig set (geocodeAll
@@ -1904,7 +2042,13 @@ export async function optimizeRoute(pendingItems, onProgress, home, opts = {}){
   if(orsGeoUsed) notes.push('addresses');
   // Local geocoder was set but couldn't cover every address (thin OSM map) — a
   // reassuring note, not an error: Google/ORS quietly caught the rest.
-  const geoNote = geoFellBack ? 'some addresses used a fallback geocoder (local missed)' : null;
+  // …and the phone's mirror image of it: Google could not be asked (no signal, a
+  // timeout, a refused or spent key), so the district index placed these. Said so
+  // the installer knows which map the new pins came from.
+  const geoNote = geoFellBack ? 'some addresses used a fallback geocoder (local missed)'
+    : geoRun.offlineCovered
+      ? `Google not reachable — ${geoRun.offlineCovered} address${geoRun.offlineCovered === 1 ? '' : 'es'} from the offline map`
+      : null;
   const homeC = coordsOf(home);
   // Two independent starts: a live "start from here" GPS fix (one run, an ordering
   // anchor) and the persistent team muster point (opts.start, ETA-only — measured

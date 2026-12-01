@@ -37,7 +37,13 @@ test('a pack-less tap can no longer reach the straight-line ladder', () => {
   // The refusal above is the only thing standing between the crew and a
   // crow-flies route, so the dead branches that used to announce one are gone.
   assert.doesNotMatch(js, /'straight-line algorithm'/);   // the string, not the comment recalling it
-  assert.match(js, /const algorithm = useNetwork\s*\n\s*\? 'Google road distances[^']*'\s*\n\s*: 'offline road map on this phone';/);
+  // Every wording of the tap's line names the offline map for the ROADS. (It also
+  // says where the addresses come from, since 2026-12-01: Google first.)
+  const algo = js.match(/const algorithm = useNetwork\s*\n\s*\? 'Google road distances[^']*'\s*\n([\s\S]*?);\n/);
+  assert.ok(algo, 'the algorithm line is gone');
+  const tapLines = algo[1].match(/'[^']*'/g);
+  assert.equal(tapLines.length, 3);
+  for(const line of tapLines) assert.match(line, /offline (road )?map on this phone/);
 });
 
 test('the offline refusal points at the download, not at a tap that now fails', () => {

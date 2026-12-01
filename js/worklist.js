@@ -844,17 +844,33 @@ export async function autoSync(){
 // moving toward home; otherwise the first order stays the start. Done orders
 // are excluded, so re-optimizing tomorrow just re-plans what's left.
 
+// How an Optimize press looks an ADDRESS up — the orders, and the home and crew
+// start pins below. Since 2026-12-01 (owner's decision) both presses ask Google
+// first and fall back to the district's own index when Google cannot be reached,
+// has no match, or only finds the street; route.js geocodeOne has the ladder.
+// The press now decides the ROAD source and one address detail: a tap never
+// falls through to OpenRouteService (noOrs), a hold may.
+// Read by namespace: beside an OLDER cached route.js these options mean nothing,
+// and its default ladder would send every index miss to Google and ORS on every
+// tap — the quota burn of 2026-11-16. There the tap stays what it was, offline only.
+const googleFirstLookups = () => routeMod.GEOCODE_GOOGLE_FIRST === true;
+function pressLookup(useNetwork){
+  return googleFirstLookups()
+    ? { googleFirst: true, noOrs: !useNetwork }
+    : { offlineOnly: !useNetwork };
+}
+
 // The installer's saved home pin (Settings). A home saved offline (or whose
-// geocode failed then) carries text but no coords — retry the lookup here
-// while we're online, and persist so the retry is one-time. useNetwork=false (a
-// TAP) asks the district's address index only — a tap is fully offline.
+// geocode failed then) carries text but no coords — retry the lookup here, and
+// persist so the retry is one-time. useNetwork is the press (false = a tap); the
+// lookup follows it through pressLookup above.
 async function homePin(useNetwork = true){
   const lat = Number(store.get('homeLat')), lng = Number(store.get('homeLng'));
   if(isFinite(lat) && isFinite(lng) && (lat || lng)) return { lat, lng };
   const addr = (store.get('homeAddress') || '').trim();
   if(!addr) return null;
   const hit = await geocodeOne(addr, null, null, null, null,   // home is never radius-gated
-    { offlineOnly: !useNetwork });
+    pressLookup(useNetwork));
   if(hit && !hit.ambig){
     store.set('homeLat', String(hit.lat)); store.set('homeLng', String(hit.lng));
     store.set('homeLabel', hit.label || addr);
@@ -1033,7 +1049,7 @@ async function crewStartPin(useNetwork = true){
   if(isFinite(lat) && isFinite(lng) && (lat || lng) && store.get('crewStartFor') === addr)
     return { lat, lng };
   const hit = await geocodeOne(addr, null, null, null, null,   // crew start is never radius-gated
-    { offlineOnly: !useNetwork });
+    pressLookup(useNetwork));
   if(hit && !hit.ambig){
     store.set('crewStartLat', String(hit.lat)); store.set('crewStartLng', String(hit.lng));
     store.set('crewStartFor', addr);
@@ -1049,7 +1065,9 @@ async function crewStartPin(useNetwork = true){
 //                    run goes Google Routes → OpenRouteService → straight-line.
 // The hold is the deliberate second opinion: the pack carries no turn
 // restrictions, so when its answer looks wrong there has to be a way to ask a
-// router that has them. That is the only thing the gesture decides.
+// router that has them. That is the only thing the gesture decides: the ROADS.
+// Addresses are looked up the same way on both presses, Google first and the
+// district index as the backup (pressLookup, above homePin).
 async function optimizeRouteHandler(useNetwork){
   // Settle the plan day (and expire any lock pinned to a day now past) before
   // anything reads planShape() — scheduleRouteConstraints throws on a stale pin,
@@ -1095,9 +1113,14 @@ async function optimizeRouteHandler(useNetwork){
       : 'Offline — needs at least 2 orders with pins');
     return;
   }
+  // The tap's line also says where the ADDRESSES come from, because that is the
+  // half that changed on 2026-12-01. Three cases: an older cached route.js (the
+  // tap is still offline only), no signal (Google is skipped), and the usual one.
   const algorithm = useNetwork
     ? 'Google road distances (then OpenRouteService, then straight-line)'
-    : 'offline road map on this phone';
+    : !googleFirstLookups() ? 'offline road map on this phone'
+    : navigator.onLine ? 'addresses from Google, roads from the offline map on this phone'
+    : 'no signal, so addresses and roads both come from the offline map on this phone';
   // One gate, and it carries the decision that matters: a mid-day re-optimize from
   // out in the field must not re-plan as if the crew were back at the muster point.
   const startChoice = await askStartLocation(pending.length, algorithm);
@@ -1118,8 +1141,8 @@ async function optimizeRouteHandler(useNetwork){
     // unlocked, which both models read as "the full target". This is the ONE place
     // the install count may size a day; every passive path holds the day as is.
     const day1Count = dayLocked() ? await lockedDay1Size(target) : null;
-    // A tap is fully offline — addresses included (owner's decision, 2026-11-16).
-    // An address the district can't place parks; the HOLD is the online lookup.
+    // Addresses come from Google first on BOTH presses, with the district index
+    // as the backup (owner's decision, 2026-12-01; pressLookup above homePin).
     const home = await homePin(useNetwork);
     const crewStart = await crewStartPin(useNetwork);   // ETA-only anchor + drive-out to draw
     // compareVariants is asked for on BOTH presses and costs nothing on the one
@@ -1132,8 +1155,12 @@ async function optimizeRouteHandler(useNetwork){
     // that a finish-by clock did; nothing sizes days but the target now, so the
     // router no longer takes it.
     const dwell = dwellShape();
+    // The same choice pressLookup makes, in optimizeRoute's own option names.
+    const lookup = googleFirstLookups()
+      ? { geocodeGoogleFirst: true, geocodeNoOrs: !useNetwork }
+      : { offlineGeocode: !useNetwork };
     const base = await optimizeRoute(pending, updateRouteProgress, home, {
-      straightLine: !useNetwork, noLocalGraph: useNetwork, offlineGeocode: !useNetwork,
+      straightLine: !useNetwork, noLocalGraph: useNetwork, ...lookup,
       startFromCurrent, start: crewStart, compareVariants: true,
       // A stop locked to Day 1 slot 1 is where the route starts: Day 1 grows from it.
       leadId: typeof routeConstraints.routeLeadId === 'function'
@@ -1347,7 +1374,9 @@ async function optimizeRouteHandler(useNetwork){
     const extra = lockedNote + ` · ${fmtKm(totalM)}`
       + (days > 1 ? ` · ${days} days of ${effective}` : '')
       + (usedFallback ? ` — straight-line (${short(fallbackReason)})` : '')
-      + (failed > 0 ? (useNetwork ? ` · ${failed} parked (fix address)`
+      // "Not on the offline map" is only true where the tap is still offline only
+      // (an older cached route.js). Otherwise both maps were asked.
+      + (failed > 0 ? ((useNetwork || googleFirstLookups()) ? ` · ${failed} parked (fix address)`
         : ` · ${failed} not on the offline map (fix address, or hold Optimize to look up online)`) : '')
       + (ambig > 0 ? ` · ${ambig} need a town picked (🗺 Map on the card)` : '')
       + (geoReason && parkedIds.length ? ` · lookups failed: ${short(geoReason)}` : '')

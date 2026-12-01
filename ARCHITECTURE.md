@@ -871,12 +871,19 @@ log). The captured data is identical; what changes is the chrome and the PDF.
   carries an address index built from the same extract: a street dictionary, a
   locality dictionary, and house-number points sorted by (street, number).
   `geocodeAddress` is wired into `geocodeOne` as **provider −1, ahead of Nominatim,
-  Google and ORS** — free, instant, radio off. On the phone's Optimize **tap** it
-  is the *only* provider (`opts.offlineGeocode`, owner's decision 2026-11-16): a
-  miss parks the order, and the toast calls it "not on the offline map" and points
-  at fixing the address or holding Optimize. Everywhere else (the hold, the
-  planner, the Settings home pin) a miss is not an error: it falls through to the
-  network providers, so a thin OSM area still geocodes when there's signal.
+  Google and ORS** — free, instant, radio off. That is the default ladder (the
+  planner, the Settings home pin), where a miss is not an error: it falls through
+  to the network providers, so a thin OSM area still geocodes when there's signal.
+  **The phone's Optimize runs a different ladder on both presses, Google first**
+  (`opts.googleFirst` / `optimizeRoute`'s `opts.geocodeGoogleFirst`, owner's
+  decision 2026-12-01): Google → the district index → ORS (hold only) → park. The
+  index answers whenever Google cannot be reached, has no match, or only finds the
+  street (`GEOMETRIC_CENTER` / `APPROXIMATE`). The first unreachable lookup ends
+  Google for the run, and a "no match" is remembered on the order for the day, so
+  an order nobody can place does not spend the shared daily cap on every press.
+  From 2026-11-16 to 2026-12-01 the tap asked the index *only*
+  (`opts.offlineGeocode`); that option still works, because an older cached
+  `worklist.js` sends it. AGENTS.md has the rules to keep.
   Load-bearing details:
   - **`normalizeStreet` runs on both sides** — the builder normalizes OSM's
     `addr:street` before storing it, the phone normalizes what the installer typed.
