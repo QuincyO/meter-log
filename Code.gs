@@ -1398,6 +1398,150 @@ function regenerateDayRows(date, installer, installerId) {
   if (mh) refreshInstallerMetrics(mh, installer);
 }
 
+// ── Auto-closing forgotten days ────────────────────────────────────────────
+// Installers forget End of day. A day with logged stops and no Tracker row has
+// no totals, Timing rows or metrics, so it drops out of every report. This
+// closes each such day the way reports.html's quick close does — no travel
+// review — and marks it in the Tracker notes (printed on the daily-log PDF), so
+// the office can see who didn't close. Run by hand once as the backfill, then
+// nightly from autoCloseOpenDaysJob (install via createAutoCloseTrigger).
+
+const AUTO_CLOSE_NOTE = 'Auto-closed (not closed out on the phone)';
+// The statuses that print on the daily log (DONE is a coordinates-only marker).
+const AUTO_CLOSE_STATUSES = ['INSTALLED', 'UTI', 'VISITED', 'UNACCOUNTED'];
+// Apps Script kills a run at 6 minutes; stop starting new days well before.
+const AUTO_CLOSE_BUDGET_MS = 4 * 60 * 1000;
+// Closed days this recent are rebuilt when stops landed after the close.
+const AUTO_CLOSE_RECHECK_DAYS = 7;
+
+/** Every (date, installer) before `day` that has a printable stop and no
+ *  Tracker row, oldest first. Names are trimmed and compared with sameName —
+ *  the same key endOfDay writes (hOfName matches on the exact full name, so a
+ *  resolved employee's canonical name IS the stop's name). */
+function openDaysBefore(day) {
+  const closed = {};
+  rows('Tracker').forEach(r => {
+    closed[dateOf(r.date) + '|' + String(r.installer == null ? '' : r.installer).trim()] = true;
+  });
+  const seen = {}, out = [];
+  rows('Stops').forEach(r => {
+    if (AUTO_CLOSE_STATUSES.indexOf(String(r.status == null ? '' : r.status).trim()) === -1) return;
+    const installer = String(r.installer == null ? '' : r.installer).trim();
+    const date = dateOf(r.timestamp);
+    if (!installer || !/^\d{4}-\d\d-\d\d$/.test(date) || date >= day) return;
+    const k = date + '|' + installer;
+    if (closed[k] || seen[k]) return;
+    seen[k] = true;
+    out.push({ date: date, installer: installer });
+  });
+  return out.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1
+    : (a.installer < b.installer ? -1 : a.installer > b.installer ? 1 : 0));
+}
+
+/** Closed days in [since, day) whose Tracker counts no longer match their
+ *  stops — a phone that was offline at the close synced its stops afterwards.
+ *  Applies to hand-closed days as well as auto-closed ones. */
+function staleClosedDays(day, since) {
+  const out = [];
+  rows('Tracker').forEach(r => {
+    const date = dateOf(r.date);
+    if (!(date >= since && date < day)) return;
+    const installer = String(r.installer == null ? '' : r.installer).trim();
+    if (!installer) return;   // stopsFor('') would match EVERY installer's stops
+    const stops = stopsFor(installer, date);
+    const n = st => stops.filter(s => s.status === st).length;
+    const num = v => Number(v) || 0;
+    if (n('INSTALLED') !== num(r.installed) || n('UTI') !== num(r.uti)
+        || n('VISITED') !== num(r.visited) || n('UNACCOUNTED') !== num(r.unaccounted)) {
+      out.push({ date: date, installer: installer });
+    }
+  });
+  return out;
+}
+
+/** Close one forgotten day: the Tracker + Timing rows endOfDay writes, with the
+ *  auto-close note. Deliberately NOT endOfDay itself — that also snapshots the
+ *  boat's CURRENT crew into BoatDays and recomputes boat dispatch, which on a
+ *  backfilled old boat day would overwrite the historical record (the same
+ *  reason regenerateDayRows skips them). Bookend times come from the saved Days
+ *  row and workType is inferred from the stops, both inside buildDaySummary.
+ *  Metrics are refreshed by the caller, once per installer. Returns the H#. */
+function autoCloseDay(date, installer) {
+  const h = hOfName(installer);
+  writeTrackerAndTiming(buildDaySummary({
+    date: date, installer: installer, installerId: h, notes: AUTO_CLOSE_NOTE }));
+  return h;
+}
+
+/** The backfill and the nightly job's body. Closes every open past day (oldest
+ *  first), then rebuilds recent closed days whose stops changed after the
+ *  close. Takes the script lock ONE DAY at a time so a phone's write never waits
+ *  long. Stops starting new work after AUTO_CLOSE_BUDGET_MS; it is naturally
+ *  resumable — a re-run finds only what is still open. A day that fails is
+ *  logged and skipped (it stays open and is retried next run). Returns
+ *  {closed, rebuilt, failed, remaining}. */
+function autoCloseOpenDays() {
+  const started = Date.now();
+  const day = today();
+  const since = Utilities.formatDate(
+    new Date(Date.now() - AUTO_CLOSE_RECHECK_DAYS * 86400000), TIMEZONE, 'yyyy-MM-dd');
+  const work = openDaysBefore(day).map(d => ({ kind: 'close', date: d.date, installer: d.installer }))
+    .concat(staleClosedDays(day, since).map(d => ({ kind: 'rebuild', date: d.date, installer: d.installer })));
+  const lock = LockService.getScriptLock();
+  const touched = {};
+  const out = { closed: [], rebuilt: [], failed: [], remaining: 0 };
+  let i = 0;
+  for (; i < work.length; i++) {
+    if (Date.now() - started > AUTO_CLOSE_BUDGET_MS) break;
+    if (!lock.tryLock(30000)) { Logger.log('autoCloseOpenDays: lock busy, stopping.'); break; }
+    const w = work[i], label = w.date + ' ' + w.installer;
+    try {
+      if (w.kind === 'close') {
+        // Re-check under the lock: a phone's own close may have landed since the scan.
+        bustRows('Tracker');
+        if (dayClosed(w.installer, w.date)) continue;
+        const h = autoCloseDay(w.date, w.installer);
+        if (h) touched[h] = w.installer;
+        out.closed.push(label);
+      } else {
+        regenerateDayRows(w.date, w.installer, hOfName(w.installer));   // refreshes metrics itself
+        out.rebuilt.push(label);
+      }
+    } catch (err) {
+      Logger.log('autoCloseOpenDays: ' + w.kind + ' ' + label + ' failed: ' + err);
+      out.failed.push(label);
+    } finally { lock.releaseLock(); }
+  }
+  out.remaining = work.length - i;
+  // Lifetime metrics once per installer, not once per day.
+  Object.keys(touched).forEach(h => {
+    if (!lock.tryLock(30000)) return;
+    try { refreshInstallerMetrics(h, touched[h]); }
+    catch (err) { Logger.log('autoCloseOpenDays: metrics for ' + h + ' failed: ' + err); }
+    finally { lock.releaseLock(); }
+  });
+  Logger.log('autoCloseOpenDays: closed %s, rebuilt %s, failed %s, remaining %s. Closed: %s',
+    out.closed.length, out.rebuilt.length, out.failed.length, out.remaining, out.closed.join('; '));
+  return out;
+}
+
+/** Trigger entry point (nightly, ~midnight Toronto). */
+function autoCloseOpenDaysJob() {
+  try { autoCloseOpenDays(); }
+  catch (err) { Logger.log('autoCloseOpenDaysJob: ' + err); }
+}
+
+/** Run once from the editor to install the nightly auto-close (fires between
+ *  00:00 and 01:00 Toronto). Replaces any existing trigger for the same handler. */
+function createAutoCloseTrigger() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'autoCloseOpenDaysJob') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('autoCloseOpenDaysJob')
+    .timeBased().atHour(0).everyDays(1).inTimezone(TIMEZONE).create();
+  Logger.log('Nightly autoCloseOpenDaysJob trigger installed (~midnight ' + TIMEZONE + ').');
+}
+
 /** Snapshot a boat's crew for one day into BoatDays — one row per (date, boatNumber),
  *  upserted in place so every member who closes (and any re-close) keeps it to a single
  *  current row. memberNames is the display-name list so the viewer can group stops by
@@ -2506,6 +2650,151 @@ function deleteEmployee(b) {
     }
   }
   return { ok: false, error: 'employee number not found' };
+}
+
+// ── Merging a duplicated employee ──────────────────────────────────────────
+// One person entered twice under two employee numbers (Josue Vasquez was both
+// E57714 and H628215). Stops / Tracker / Days / Downtime / Timing are keyed by
+// DISPLAY NAME, so when both rows carry the same name the work history is
+// already one person; only the tabs keyed on the number still split them. This
+// folds the dropped number into the kept one and deletes it. Editor-run only —
+// never a doPost action.
+
+/** Run once from the editor. H628215 is the number his phone uses now
+ *  (WorklistPlans saved from it 2026-12-07); E57714 was last used 2026-10-21. */
+function mergeJosueVasquez() { return mergeEmployees('H628215', 'E57714'); }
+
+/** Fold employee `dropH` into `keepH`. Refuses unless both exist and share the
+ *  exact display name — the name-keyed history would otherwise be orphaned.
+ *  What it does, in order:
+ *   1. the dropped number's pending Worklist orders go through
+ *      removeWorklistOrders (archived + tombstoned, so a phone still holding
+ *      them can't push them back); any done rows left over are deleted;
+ *   2. blank Employees fields on the kept row are filled from the dropped one
+ *      (the kept row's own values win);
+ *   3. on any team that lists the dropped number but not the kept one, the kept
+ *      number takes its letter;
+ *   4. deleteEmployee(dropH) — removes the Employees row and strips the number
+ *      off every team;
+ *   5. the dropped number's InstallerMetrics and WorklistPlans rows are deleted
+ *      (the kept number has its own, and metrics roll up by name anyway);
+ *   6. WorklistInbox / SiteVisits rows under the dropped number move to the kept
+ *      one. WorklistRemoved is left alone: those rows are the dropped number's
+ *      tombstones and must keep matching it;
+ *   7. the kept number's InstallerMetrics row is refreshed.
+ *  Returns a summary; the same summary is logged. */
+function mergeEmployees(keepH, dropH) {
+  keepH = String(keepH == null ? '' : keepH).trim();
+  dropH = String(dropH == null ? '' : dropH).trim();
+  if (!keepH || !dropH || keepH === dropH) return { ok: false, error: 'two different employee numbers required' };
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return { ok: false, error: 'lock busy, run it again' };
+  try {
+    // The roster sits in CacheService across executions — read it fresh.
+    bustRows('Employees'); bustRows('Teams');
+    const keep = employeeByH(keepH), drop = employeeByH(dropH);
+    if (!keep) return { ok: false, error: 'employee ' + keepH + ' not found' };
+    if (!drop) return { ok: false, error: 'employee ' + dropH + ' not found' };
+    const name = fullName(keep);
+    if (!sameName(name, fullName(drop))) {
+      return { ok: false, error: 'names differ (' + name + ' vs ' + fullName(drop) + ') — history is keyed by name, so these cannot be merged by number alone' };
+    }
+    const out = { ok: true, keep: keepH, drop: dropH, name: name };
+
+    // 1. Worklist: pending orders through the tombstoning removal, then leftovers.
+    out.worklistRemoved = [];
+    if (SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Worklist')) {
+      const pendingIds = rows('Worklist')
+        .filter(r => String(r.hNumber).trim() === dropH)
+        .map(r => String(r.id).trim()).filter(Boolean);
+      if (pendingIds.length) {
+        const res = removeWorklistOrders({ hNumber: dropH, ids: pendingIds, source: 'merge into ' + keepH });
+        out.worklistRemoved = res.removed || [];
+      }
+      out.worklistRemoved = out.worklistRemoved.concat(
+        deleteRowsWhere('Worklist', 'hNumber', dropH).map(r => String(r.workOrderId).trim()));
+    }
+
+    // 2. Fill the kept row's blanks from the dropped row.
+    const blank = v => v == null || String(v).trim() === '';
+    const fill = {};
+    ['subName', 'homeAddress', 'homeLat', 'homeLng'].forEach(k => {
+      if (blank(keep[k]) && !blank(drop[k])) fill[k] = drop[k];
+    });
+    if (Object.keys(fill).length) upsertByHeader('Employees', 'hNumber', keepH, fill);
+    out.filledFields = Object.keys(fill);
+
+    // 3. Hand the dropped number's team letter to the kept number where needed.
+    out.teamsTakenOver = 0;
+    const tsh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Teams');
+    if (tsh && tsh.getLastRow() > 1) {
+      const data = tsh.getDataRange().getValues();
+      const memCol = data[0].indexOf('memberLetters');
+      for (let i = 1; memCol !== -1 && i < data.length; i++) {
+        const obj = parseMemberLetters(data[i][memCol]);
+        if ((dropH in obj) && !(keepH in obj)) {
+          obj[keepH] = obj[dropH];
+          tsh.getRange(i + 1, memCol + 1).setValue(JSON.stringify(obj));
+          out.teamsTakenOver++;
+        }
+      }
+      if (out.teamsTakenOver) bustRows('Teams');
+    }
+
+    // 4. Employees row + every team membership.
+    out.employeeDeleted = !!deleteEmployee({ hNumber: dropH }).ok;
+
+    // 5. Per-number rows the kept number already has its own of.
+    out.metricsRowsDeleted = deleteRowsWhere('InstallerMetrics', 'hNumber', dropH).length;
+    out.planRowsDeleted    = deleteRowsWhere('WorklistPlans', 'hNumber', dropH).length;
+
+    // 6. Rows that belong to the person, not the number.
+    out.inboxRowsMoved     = renameHNumber('WorklistInbox', dropH, keepH);
+    out.siteVisitRowsMoved = renameHNumber('SiteVisits', dropH, keepH);
+
+    // 7. Lifetime metrics for the kept number (rolled up by name).
+    refreshInstallerMetrics(keepH, name);
+
+    Logger.log('mergeEmployees: ' + JSON.stringify(out));
+    return out;
+  } finally { lock.releaseLock(); }
+}
+
+/** Delete every data row of `tab` whose `col` cell equals `value` (trimmed),
+ *  bottom-up so the indices stay valid. Returns the deleted rows as
+ *  header-keyed objects. A missing tab or column deletes nothing. */
+function deleteRowsWhere(tab, col, value) {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(tab);
+  if (!sh || sh.getLastRow() < 2) return [];
+  const data = sh.getDataRange().getValues();
+  const H = data[0].map(String), c = H.indexOf(col);
+  if (c === -1) return [];
+  const want = String(value).trim(), gone = [];
+  for (let r = data.length - 1; r >= 1; r--) {
+    if (String(data[r][c]).trim() !== want) continue;
+    const o = {}; H.forEach((h, j) => { o[h] = data[r][j]; });
+    gone.unshift(o);
+    sh.deleteRow(r + 1);
+  }
+  if (gone.length) bustRows(tab);
+  return gone;
+}
+
+/** Rewrite the `hNumber` cell from `fromH` to `toH` on every row of `tab`.
+ *  Column-only write. Returns the number of rows changed. */
+function renameHNumber(tab, fromH, toH) {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(tab);
+  if (!sh || sh.getLastRow() < 2) return 0;
+  const data = sh.getDataRange().getValues();
+  const c = data[0].map(String).indexOf('hNumber');
+  if (c === -1) return 0;
+  let n = 0;
+  const col = data.slice(1).map(r => {
+    if (String(r[c]).trim() === fromH) { n++; return [toH]; }
+    return [r[c]];
+  });
+  if (n) { sh.getRange(2, c + 1, col.length, 1).setValues(col); bustRows(tab); }
+  return n;
 }
 
 /** Ensures every required Teams column exists by name, appending any that are

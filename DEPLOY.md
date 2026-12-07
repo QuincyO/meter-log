@@ -604,6 +604,24 @@ hourly time trigger:
   `Dispatch` rows), but the map's "avg dispatch downtime" tile and the
   cross-day/fallback estimates go stale.
 
+## Nightly auto-close of forgotten days (one-time setup)
+
+`autoCloseOpenDays()` closes every past day that has logged stops and no `Tracker`
+row. The Tracker note reads "Auto-closed (not closed out on the phone)". The same run
+rebuilds a closed day from the last 7 days whose stops synced after the close. See
+AGENTS.md §"Forgotten days close themselves".
+
+- **Backfill:** in the editor, run `autoCloseOpenDays()`. It stops starting new days
+  after 4 minutes, so re-run it until the execution log says `remaining 0`.
+- **Install the trigger:** run `createAutoCloseTrigger()` once. It fires
+  `autoCloseOpenDaysJob` between 00:00 and 01:00 Toronto every night, and is safe to re-run
+  (it de-dupes its own trigger).
+
+**Merging a duplicated employee** is also editor-run: `mergeEmployees(keepH, dropH)`,
+or a no-argument wrapper like `mergeJosueVasquez()` (the editor can't pass arguments).
+Run a merge **before** the backfill. `hOfName` picks the first Employees row with the
+name, so backfilled days would otherwise be tied to the number being dropped.
+
 ## Nightly Sheet → Markdown export (one-time setup)
 
 `exportSheetToGithub()` (in `Code.gs`) snapshots every sheet tab into `data/*.md`

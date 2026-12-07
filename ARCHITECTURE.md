@@ -473,6 +473,35 @@ edit.html; a removed stop's worklist order stays marked done.
 
 ---
 
+## Auto-closing forgotten days
+
+A day is **closed** when it has a `Tracker` row. Installers often forget End of day,
+which leaves a day with stops but no totals, Timing rows or metrics. The spine closes
+those itself:
+
+- **`autoCloseOpenDays()`** (`Code.gs`) scans `Stops` for every (date, installer) before
+  today with a printable status (INSTALLED / UTI / VISITED / UNACCOUNTED) and no
+  Tracker row, oldest first. Each one goes through `autoCloseDay`, which runs
+  `writeTrackerAndTiming(buildDaySummary({date, installer, installerId: hOfName(installer),
+  notes: AUTO_CLOSE_NOTE}))`. That is Reports' quick close without the boat side effects:
+  no `BoatDays` snapshot and no boat-dispatch recompute. Either of those would stamp
+  today's crew onto a backfilled day. The note, "Auto-closed (not closed out on the
+  phone)", prints on the daily-log PDF.
+- **Late stops:** a Tracker row dated in the last 7 days whose INSTALLED / UTI / VISITED /
+  UNACCOUNTED counts no longer match `stopsFor` is rebuilt with `regenerateDayRows`,
+  which keeps notes, weather and workType.
+- **Locking and time:** the script lock is taken and released per day, and each day is re-checked
+  under the lock before writing. The run stops starting new work after 4 minutes and
+  reports `{closed, rebuilt, failed, remaining}`. A re-run continues, since only open days
+  are found. `refreshInstallerMetrics` runs once per installer touched, after the loop.
+- **Schedule:** `autoCloseOpenDaysJob` runs nightly between 00:00 and 01:00 Toronto, installed once by
+  `createAutoCloseTrigger()`. The first, large backfill is the same function run from
+  the editor (DEPLOY.md §"Nightly auto-close of forgotten days").
+
+A phone's own `endOfDay` that lands later upserts the same row and replaces the note.
+
+---
+
 ## Duplicate J numbers (warn, never discard)
 
 A J number is a meter's serial: **New J#** is the meter going in, **Old J#** the

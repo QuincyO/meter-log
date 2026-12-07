@@ -28,6 +28,7 @@ the repo, and are not listed.
 
 | Day                                   | What shipped                                                       |
 | ------------------------------------- | ------------------------------------------------------------------ |
+| [2026-12-07](changelog/2026-12-07.md) | **A day nobody closed out closes itself at midnight.** Every past day with logged stops and no Tracker row is closed overnight, the way Reports' quick close does, with "Auto-closed (not closed out on the phone)" on its daily log. The same run is the one-time backfill. A recent day whose stops synced after its close is rebuilt. **Josue Vasquez is one employee again.** `E57714` was merged into `H628215`, the number his phone uses. |
 | [2026-12-01](changelog/2026-12-01.md) | **Optimize looks new addresses up on Google first, on a tap and on a hold.** The downloaded map is the backup: it answers when Google can't be reached, has no match, or only finds the street. The press now decides the road distances only. An address Google has no match for is not asked about again that day, and a tap still never uses ORS. |
 
 ## 2026-11
