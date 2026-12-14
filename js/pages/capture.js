@@ -39,6 +39,12 @@ import { UTI_REASONS, utiReasonOptionsHTML } from '../utiReasons.js';
 // namespace import + `typeof` check (same skew rule as daycacheMod): against an
 // older utiReasons.js the UTI copy falls back to the WO#-only one.
 import * as utiLib from '../utiReasons.js';
+// createHoldDetector — the hold-only recognizer behind the Finish day / Generate
+// daily log hold — is newer than this file may run against: a phone can hold an
+// older cached press-hold.js, and a missing NAMED export is a link error that
+// unbinds every handler below it. Namespace import + typeof check instead, the
+// same skew rule as daycacheMod and utiLib above.
+import * as pressHoldLib from '../press-hold.js';
 import { jConflicts, normalizeJ, J_LABEL } from '../jdup.js';
 import { normalizeJScan } from '../jnumber.js';
 import { DAY_START_DEFAULT, DAY_END_DEFAULT } from '../config.js';
@@ -1839,10 +1845,19 @@ function queueClose(c, weather){
             departure:$('eodDeparture').value, returned:$('eodReturned').value });
 }
 
-$('finishDay').onclick = async () => {
+// Hold detectors for #finishDay/#genLog, keyed by id; bindPdfHold (the hidden section below the genLog handler) fills this in.
+const pdfHolds = {};
+
+$('finishDay').onclick = async (e) => {
+  // The click the browser synthesizes after a fired hold must not also close the
+  // day. eatClick() is true exactly once per fired hold; the popup's answer
+  // arrives as { pdfOpts } and is never eaten. See the hidden section below.
+  const pdfOpts = (e && e.pdfOpts) || null;
+  if(!pdfOpts && pdfHolds.finishDay && pdfHolds.finishDay.eatClick()) return;
   // FIRST, before any await: the clipboard write only counts as user-initiated while
   // we're still inside the tap. See copyDayTally.
   const tallyCopied = copyDayTally();
+  const oldJ = !!(pdfOpts && pdfOpts.oldJ);
   const c = cfg();
   const btn = $('finishDay');
   // Ending the day turns the drive recorder off and ships the day's track: stop
@@ -1866,8 +1881,11 @@ $('finishDay').onclick = async () => {
     // Queue the close (idempotent on date+installer) so the Tracker/Timing rows
     // get written once the queue drains — weather backfills on the re-send.
     queueClose(c, '');
-    try{ await withActivity('Generating PDF…',
-      async () => downloadDailyLog(await buildSummaryFromCache($('eodIncludeDelays').checked, ''))); }catch{}
+    try{ await withActivity('Generating PDF…', async () => {
+      const summary = await buildSummaryFromCache($('eodIncludeDelays').checked, '');
+      summary.showOldJ = oldJ;
+      await downloadDailyLog(summary);
+    }); }catch{}
     closeSheets();
     toast('Day closed offline ✓ · PDF downloaded' + (tallyCopied ? ' · tally copied 📋' : '')
           + ' — will sync when online');
@@ -1892,6 +1910,7 @@ $('finishDay').onclick = async () => {
       }
       const server = !!summary;
       if(!summary) summary = await buildSummaryFromCache($('eodIncludeDelays').checked, '');
+      summary.showOldJ = oldJ;   // the hold popup's answer, set before the notes overlay
       // The prefetched server summary was built before this note was typed (and
       // previewDailyLog never carries notes) — overlay the freshest typed value so
       // the PDF's Notes block prints it. See dailylog.js collectNotes.
@@ -1971,9 +1990,14 @@ async function fetchWeather(lat,lng){
 // Renders + downloads the PDF on the phone from today's stops only. Writes nothing
 // (no Tracker row); weather stays blank — the real End of day fills it. Online we
 // use the spine's summary (merged-boat travel); offline we build it from cache.
-$('genLog').onclick = async () => {
+$('genLog').onclick = async (e) => {
+  // Same eat rule as Finish day — the synthetic click after a fired hold must
+  // not also build a log. See the hidden section below.
+  const pdfOpts = (e && e.pdfOpts) || null;
+  if(!pdfOpts && pdfHolds.genLog && pdfHolds.genLog.eatClick()) return;
   // Same gesture rule as Finish day — fire the clipboard write before any await.
   const tallyCopied = copyDayTally();
+  const oldJ = !!(pdfOpts && pdfOpts.oldJ);
   const c = cfg();
   if(!c.name){ openSheet('settingsSheet'); toast('Add your name first'); return; }
   const btn = $('genLog');
@@ -1993,6 +2017,7 @@ $('genLog').onclick = async () => {
       }
       if(!summary) summary = await buildSummaryFromCache($('eodIncludeDelays').checked, '');
       if(summary && (summary.stops||[]).some(s => s.status==='INSTALLED' || s.status==='UTI')){
+        summary.showOldJ = oldJ;   // the hold popup's answer, set before the notes overlay
         // previewDailyLog doesn't carry the typed note — overlay it before render.
         summary.notes = $('eodNotes').value.trim();
         Object.assign(summary, await pendingDayNotes());
@@ -2005,6 +2030,97 @@ $('genLog').onclick = async () => {
   } catch { toast('Could not build the daily log'); }
   finally { btn.classList.remove('loading'); btn.disabled = false; }
 };
+
+// ── hidden: hold a PDF button for old J numbers ─────────────────────────────
+// Holding #finishDay or #genLog for two seconds asks "Make the PDF with old J
+// numbers?" before that button's normal action runs. Taps stay the browser's
+// own click → the existing onclick, unchanged: iOS only allows the clipboard
+// write inside a real click handler (copyDayTally), and a pointerup-fired tap
+// is not one, so the hold is recognized by createHoldDetector (js/press-hold.js,
+// reached through the namespace import above) and the click that follows a fired
+// hold is eaten exactly once — by the handler's eatClick() line, NOT a click
+// listener here (one would eat the tap's click too, and the tap is the one thing
+// this gesture must never break). Nothing is bound bare: bindPdfHold returns
+// early when the button or the detector is missing (an older cached
+// press-hold.js), and the top-level call below sits in a try/catch so nothing
+// new can throw at module top level and unbind the handlers underneath it.
+
+let pdfAskBox = null;   // the popup, built once on first use and appended to body
+
+// The popup: one .sheet card, built the first time it is asked for. Only the <p>
+// differs between the two buttons, so it is rewritten on every open, and the
+// Yes/No/Cancel wiring is re-pointed at the current id each time. No new element
+// ids: the buttons are found by data attributes inside the box.
+function askOldJ(id){
+  if(!pdfAskBox){
+    const box = document.createElement('div');
+    box.className = 'sheet hide';
+    box.innerHTML =
+      '<div class="card">' +
+        '<h2>Make the PDF with old J numbers?</h2>' +
+        '<p data-pdf-ask-why></p>' +
+        '<button class="wl-ask-opt" type="button" data-pdf-ask="old">Yes, add Old J#' +
+          '<span class="wl-ask-sub">Adds an Old J# column next to New J#</span></button>' +
+        '<button class="wl-ask-opt" type="button" data-pdf-ask="plain">No, regular PDF' +
+          '<span class="wl-ask-sub">The usual PDF</span></button>' +
+        '<button class="ghost" type="button" data-pdf-ask="cancel" ' +
+          'style="width:100%;margin-top:12px">Cancel</button>' +
+      '</div>';
+    document.body.appendChild(box);
+    pdfAskBox = box;
+    // A click whose target is the backdrop div itself closes it. Card and button
+    // clicks bubble up here too; the target test lets them through.
+    box.addEventListener('click', e => { if(e.target === box) box.classList.add('hide'); });
+  }
+  const box = pdfAskBox;
+  box.querySelector('[data-pdf-ask-why]').textContent =
+    id === 'finishDay' ? 'This also finishes the day.' : 'Draft. The day stays open.';
+  // Yes/No answer by calling the button's own handler directly, synchronously in
+  // this click — which keeps copyDayTally's clipboard write inside a real click
+  // gesture. Cancel just hides.
+  box.querySelector('[data-pdf-ask="old"]').onclick = () => {
+    box.classList.add('hide');
+    const btn = $(id);
+    if(btn && typeof btn.onclick === 'function') btn.onclick({ pdfOpts:{ oldJ:true } });
+  };
+  box.querySelector('[data-pdf-ask="plain"]').onclick = () => {
+    box.classList.add('hide');
+    const btn = $(id);
+    if(btn && typeof btn.onclick === 'function') btn.onclick({ pdfOpts:{ oldJ:false } });
+  };
+  box.querySelector('[data-pdf-ask="cancel"]').onclick = () => box.classList.add('hide');
+  box.classList.remove('hide');
+}
+
+// The DOM wiring for one button, mirroring worklist.js's bindOptimizeGesture:
+// pointerdown on the button takes capture (the hold opens the popup under the
+// still-down finger; without capture the release would hit-test into the freshly
+// drawn popup and answer the question for the installer); move/up/cancel are on
+// window, so a finger that slides off the button still aborts the press;
+// selectstart/contextmenu are the usual hold companions.
+function bindPdfHold(id){
+  const btn = $(id);
+  if(!btn) return;
+  if(typeof pressHoldLib.createHoldDetector !== 'function') return;   // older cached press-hold.js
+  const det = pressHoldLib.createHoldDetector({ holdMs: 2000, onHold: () => askOldJ(id) });
+  pdfHolds[id] = det;
+  // Selection/callout suppression is inline because css/ is off limits for this
+  // card; css/capture.css's #wlOptimize rule does the same job in the worklist.
+  btn.style.userSelect = btn.style.webkitUserSelect = 'none';
+  btn.style.webkitTouchCallout = 'none';
+  const release = pid => { try { btn.releasePointerCapture(pid); } catch { /* already released */ } };
+  btn.addEventListener('selectstart', e => e.preventDefault());
+  btn.addEventListener('pointerdown', e => {
+    if(!det.down(e)) return;
+    try { btn.setPointerCapture(e.pointerId); } catch { /* best-effort */ }
+  });
+  window.addEventListener('pointermove', e => { if(det.move(e)) release(e.pointerId); });
+  window.addEventListener('pointerup', e => { if(det.up(e)) release(e.pointerId); });
+  window.addEventListener('pointercancel', e => { if(det.cancel(e)) release(e.pointerId); });
+  btn.addEventListener('contextmenu', e => { if(det.active) e.preventDefault(); });
+}
+
+try { bindPdfHold('finishDay'); bindPdfHold('genLog'); } catch(err){ console.error(err); }
 
 // ── today's orders: a quick table of what's logged today ───────────────────
 $('openToday').onclick = async () => {
