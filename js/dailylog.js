@@ -266,6 +266,9 @@ const LAND_DELAY_LABELS = {
 };
 // Width proportions: 6 identity columns + 10 delay columns (scaled to the page).
 const LAND_COLW_RAW = [52, 38, 128, 76, 96, 34].concat(LAND_DELAY_COLS.map(() => 33));
+// Same, when summary.showOldJ === true adds the optional Old J# identity column:
+// House / Address and Meter Read / Notes give up width to make room for it.
+const LAND_OLDJ_COLW_RAW = [52, 38, 96, 76, 70, 80, 34].concat(LAND_DELAY_COLS.map(() => 33));
 const LAND_HEAD_H  = 24;   // Name/Date/Sign/Weather strip + DELAYS (MIN) title
 const LAND_THEAD_H = 24;   // column-label row (two-line delay labels)
 const LAND_ROW_H   = 16;
@@ -297,16 +300,18 @@ export function untiedLines(downtime){
 
 export function renderLandDailyLog(summary){
   const s = summary || {};
+  const showOldJ = s.showOldJ === true;   // print the extra Old J# column
   const JsPDF = getJsPDF();
   const doc = new JsPDF({ orientation:'landscape', unit:'pt', format:'letter' });
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
   const contentW = pageW - 2*MARGIN;
-  const scale = contentW / LAND_COLW_RAW.reduce((a,b)=>a+b, 0);
-  const colW = LAND_COLW_RAW.map(w => w*scale);
+  const colwRaw = showOldJ ? LAND_OLDJ_COLW_RAW : LAND_COLW_RAW;
+  const scale = contentW / colwRaw.reduce((a,b)=>a+b, 0);
+  const colW = colwRaw.map(w => w*scale);
   const colX = []; let acc = MARGIN; colW.forEach(w => { colX.push(acc); acc += w; });
   const spanW = (c, n) => { let w=0; for(let i=0;i<n;i++) w += colW[c+i]; return w; };
-  const DELAY0 = 6;                       // first delay column index
+  const DELAY0 = colwRaw.length - LAND_DELAY_COLS.length;   // first delay column index
 
   doc.setLineWidth(0.5);
   doc.setDrawColor(120);
@@ -368,7 +373,9 @@ export function renderLandDailyLog(summary){
   y += LAND_HEAD_H;
 
   // ── column-label row (repeated on page breaks) ─────────────────────────────
-  const HEAD_LABELS = ['WO#','Unit','House / Address','New J#','Meter Read / Notes','C /\nUTI']
+  const HEAD_LABELS = ['WO#','Unit','House / Address','New J#']
+    .concat(showOldJ ? ['Old J#'] : [])
+    .concat(['Meter Read / Notes','C /\nUTI'])
     .concat(LAND_DELAY_COLS.map(c => LAND_DELAY_LABELS[c]));
   const drawTableHead = (yy) => {
     HEAD_LABELS.forEach((t, i) => {
@@ -417,11 +424,12 @@ export function renderLandDailyLog(summary){
     const cells = [
       x.workOrderId || '', x.unit || '', x.address || '',
       x.status==='INSTALLED' ? (x.newJNumber || '') : '',
+      ...(showOldJ ? [x.oldJNumber || ''] : []),
       readNotes, x.status==='UTI' ? 'UTI' : 'C'
     ].concat(LAND_DELAY_COLS.map(c => delays[c] ? String(delays[c]) : ''));
     cells.forEach((cval, ci) => {
       doc.rect(colX[ci], y, colW[ci], LAND_ROW_H);
-      const center = ci===1 || ci>=5;
+      const center = ci===1 || ci>=DELAY0-1;   // Unit, C / UTI and every delay column
       put(colX[ci], y, colW[ci], LAND_ROW_H, cval, { size:8.5, align: center?'center':undefined, pad:2 });
     });
     y += LAND_ROW_H;
