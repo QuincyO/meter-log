@@ -293,6 +293,44 @@ function buildAdjacency(g){
   g.adjOff = adjOff; g.adjTo = adjTo; g.adjSeg = adjSeg;
 }
 
+// Which nodes can be driven INTO, as a reach mask: g.reach[node] === 1 when a
+// forward search reaches it, 0 when no arc leads into it at all (a road end
+// nothing can arrive at). Built once at decode by a breadth-first search over
+// the same CSR adjacency dijkstra walks, from one seed node; four candidate
+// seeds — node index Math.floor(nodeCount * k / 4), k = 0..3 — are tried in
+// order and the first one whose search reaches MORE than half of all nodes
+// wins. If none does, g.reach stays null and every search behaves exactly as
+// it did before the mask existed.
+//
+// WHY dijkstra MAY TRUST THIS MASK: the marks are closed under reachability —
+// if a source node is marked, everything reachable from it is marked too. So
+// with trust, an unmarked wanted node can never be reached, and not waiting
+// for it changes no result. That is what lets a search stop early even when a
+// wanted node sits on a road end nothing can drive into.
+function buildReach(g){
+  const n = g.nodeCount;
+  if(!n){ g.reach = null; return; }
+  const marks = new Uint8Array(n);
+  const queue = new Uint32Array(n);   // node queue with head/tail indices —
+                                       // never an array with shift()
+  const half = n / 2;
+  for(let k = 0; k < 4; k++){
+    const seed = Math.floor(n * k / 4);
+    marks.fill(0);
+    let head = 0, tail = 0, reached = 0;
+    marks[seed] = 1; queue[tail++] = seed; reached++;
+    while(head < tail){
+      const node = queue[head++];
+      for(let i = g.adjOff[node]; i < g.adjOff[node + 1]; i++){
+        const nxt = g.adjTo[i];
+        if(!marks[nxt]){ marks[nxt] = 1; queue[tail++] = nxt; reached++; }
+      }
+    }
+    if(reached > half){ g.reach = marks; return; }
+  }
+  g.reach = null;
+}
+
 // Bucket segments into a uniform lat/lng grid so snapping tests a handful of
 // candidates instead of every road in the district. Segments are rasterized by
 // SAMPLING along their shape rather than by bbox: a collapsed rural chain can
@@ -365,6 +403,7 @@ export function decodePack(buffer){
   if(g.shapeOff[head.segCount] !== head.shapeCount)
     throw new Error('road pack: shape index does not match shape count');
   buildAdjacency(g);
+  buildReach(g);
   buildGrid(g);
   buildStreetIndex(g);
   // Scratch reused across every Dijkstra on this graph. The generation stamp
@@ -376,6 +415,7 @@ export function decodePack(buffer){
     prevNode: new Int32Array(head.nodeCount),
     seen: new Uint32Array(head.nodeCount),
     gen: 0,
+    settled: 0,
     heap: makeHeap(Math.max(16, Math.min(head.nodeCount, 1 << 14))),
   };
   return g;
@@ -876,27 +916,53 @@ function dijkstra(g, sn, wantNodes, needTrack){
   };
   seed(ends.fromNode, ends.outToFrom, ends.mFrom);
   seed(ends.toNode,   ends.outToTo,   ends.mTo);
+  s.settled = 0;
+
+  // Reach-mask trust (see buildReach): every source node that was seeded with
+  // a finite cost is marked, so everything reachable from it is marked too —
+  // an unmarked wanted node can then never be reached, and not waiting for it
+  // changes no result. That is what keeps one dead-end target from forcing a
+  // search to burn MAX_LEG_SECONDS over every node in the district. With no
+  // finite seed at all there is nothing to trust.
+  let trust = false;
+  if(g.reach && wantNodes){
+    let finiteSeeds = 0, markedSeeds = 0;
+    if(Number.isFinite(ends.outToFrom)){ finiteSeeds++; if(g.reach[ends.fromNode]) markedSeeds++; }
+    if(Number.isFinite(ends.outToTo)){   finiteSeeds++; if(g.reach[ends.toNode])   markedSeeds++; }
+    trust = finiteSeeds > 0 && markedSeeds === finiteSeeds;
+  }
 
   // Early exit: a node popped off the heap is settled, so once every wanted
   // node has been popped there is nothing left to improve. Without this a
   // 25-stop matrix scans the whole district 25 times.
   const wanted = wantNodes;
   let outstanding = wanted ? wanted.size : -1;
-  while(heap.size){
-    const cost = heap.peekKey();
-    const node = heap.pop();
-    if(seen[node] !== gen || cost > dist[node]) continue;   // stale heap entry
-    if(cost > MAX_LEG_SECONDS) break;
-    if(outstanding > 0 && wanted.has(node) && --outstanding === 0) break;
-    for(let i = g.adjOff[node]; i < g.adjOff[node + 1]; i++){
-      const nxt = g.adjTo[i], seg = g.adjSeg[i];
-      const m = g.segLen[seg];
-      const nc = cost + secondsFor(g, seg, m);
-      if(nc > MAX_LEG_SECONDS) continue;
-      if(seen[nxt] === gen && dist[nxt] <= nc) continue;
-      seen[nxt] = gen; dist[nxt] = nc; metres[nxt] = metres[node] + m;
-      if(needTrack){ prevSeg[nxt] = seg; prevNode[nxt] = node; }
-      heap.push(nc, nxt);
+  if(trust){
+    // Only the wanted nodes the mask marks can ever be settled; the unmarked
+    // ones are unreachable from every seed, so they are not counted.
+    outstanding = 0;
+    for(const node of wanted) if(g.reach[node] === 1) outstanding++;
+  }
+  // With trust and nothing wanted reachable, every answer is already Infinity
+  // and the loop could only burn the cap — skip it entirely.
+  if(!(trust && outstanding === 0)){
+    while(heap.size){
+      const cost = heap.peekKey();
+      const node = heap.pop();
+      if(seen[node] !== gen || cost > dist[node]) continue;   // stale heap entry
+      s.settled++;
+      if(cost > MAX_LEG_SECONDS) break;
+      if(outstanding > 0 && wanted.has(node) && --outstanding === 0) break;
+      for(let i = g.adjOff[node]; i < g.adjOff[node + 1]; i++){
+        const nxt = g.adjTo[i], seg = g.adjSeg[i];
+        const m = g.segLen[seg];
+        const nc = cost + secondsFor(g, seg, m);
+        if(nc > MAX_LEG_SECONDS) continue;
+        if(seen[nxt] === gen && dist[nxt] <= nc) continue;
+        seen[nxt] = gen; dist[nxt] = nc; metres[nxt] = metres[node] + m;
+        if(needTrack){ prevSeg[nxt] = seg; prevNode[nxt] = node; }
+        heap.push(nc, nxt);
+      }
     }
   }
   return {
