@@ -12,6 +12,12 @@
 import { idb } from './idb.js';
 import { store } from './store.js';
 import { decodePack, packCovers } from './roadgraph.js';
+// Skew guard: a phone can run this file beside an older cached roadgraph.js for
+// as long as it likes, and a missing NAMED import is a link error that kills the
+// capture page. So the async decode is reached through the namespace import and
+// a typeof check (decodeGraph below), never through a named import that could
+// fail to link against the older file.
+import * as rg from './roadgraph.js';
 import { pickPack } from './districts.js';
 
 const MANIFEST_URL = 'maps/index.json';
@@ -25,14 +31,51 @@ const STORE = 'roadPacks';
 const MIRROR_KEY = 'roadPackMeta';
 const ACTIVE_KEY = 'roadPackActive';
 
-// One decoded graph at a time. Decoding is a few milliseconds but allocating a
-// second district's adjacency and grid is not free, and only one can be in play
-// — a phone may HOLD several districts, but it routes on one of them per run.
+// One decoded graph at a time. Decoding a real district takes about half a
+// second on a PC and several seconds on a phone — which is why the decode
+// yields (decodeGraph below) — and allocating a second district's adjacency and
+// grid is not free; only one can be in play: a phone may HOLD several districts,
+// but it routes on one of them per run.
 let decoded = null;                  // { id, graph }
+// In-flight read+decode promises keyed by district id: every caller that asks
+// while a pack is being read and decoded shares that one promise instead of
+// paying for the tens-of-megabytes read and the decode again (shareInFlight).
+const loading = new Map();
+// Bumped whenever a district's row changes or disappears (download, delete,
+// reset). A load notes it before it reads and only stores its decode if the
+// counter has not moved by the time the decode lands — a load that finishes
+// after its district was replaced still returns its graph to its own callers,
+// it just does not cache it.
+let loadGen = 0;
 // Districts we already know are unusable, so we neither retry them every run nor
 // let one corrupt pack stand in for the good ones beside it. A Set rather than a
 // single id precisely because there can now be several installed.
 const decodeFailed = new Set();
+
+// Share one in-flight operation between every caller that asks while it is
+// running: returns the promise already stored under `key`, else calls run(),
+// stores its promise, and removes the entry when it settles — resolved OR
+// rejected, so a failure is never cached and the next caller retries. A run
+// that throws synchronously gives a rejected promise and leaves nothing in the
+// map.
+export function shareInFlight(map, key, run){
+  const existing = map.get(key);
+  if(existing) return existing;
+  let p;
+  try { p = Promise.resolve(run()); }
+  catch(e){ return Promise.reject(e); }
+  map.set(key, p);
+  const done = () => { if(map.get(key) === p) map.delete(key); };
+  p.then(done, done);
+  return p;
+}
+
+// The one decode path: the yielding async twin when roadgraph.js exports one,
+// the synchronous decodePack when it does not (see the import above for why the
+// async form is reached through the namespace + typeof check).
+async function decodeGraph(buf){
+  return typeof rg.decodePackAsync === 'function' ? await rg.decodePackAsync(buf) : decodePack(buf);
+}
 
 function readMirror(){
   try { const v = JSON.parse(store.get(MIRROR_KEY) || '[]'); return Array.isArray(v) ? v : []; }
@@ -98,8 +141,8 @@ export async function downloadPack(entry, onProgress){
   }
 
   // Decode before storing: a pack that can't be read is a download to redo, not
-  // a row to keep.
-  decodePack(buf.slice(0));
+  // a row to keep. Same yielding decode loadGraph uses.
+  await decodeGraph(buf.slice(0));
 
   const row = {
     id: entry.id, name: entry.name, bbox: entry.bbox,
@@ -111,6 +154,10 @@ export async function downloadPack(entry, onProgress){
   const meta = { id: row.id, name: row.name, bbox: row.bbox, bytes: row.bytes, builtAt: row.builtAt };
   writeMirror([...readMirror().filter(m => m.id !== row.id), meta]);
   if(!activePackId()) await setActivePack(row.id);
+  // The row for this district just changed under anyone mid-load: raise the
+  // generation so a decode in flight from the OLD row returns its graph to its
+  // callers but does not cache it over the fresh one.
+  loadGen++;
   if(decoded && decoded.id === row.id) decoded = null;
   // A fresh download of a district that was unreadable deserves another go.
   decodeFailed.delete(row.id);
@@ -120,6 +167,7 @@ export async function downloadPack(entry, onProgress){
 export async function deletePack(id){
   await idb.del(STORE, id);
   writeMirror(readMirror().filter(m => m.id !== id));
+  loadGen++;   // any decode in flight for this district must not cache over the delete
   if(decoded && decoded.id === id) decoded = null;
   decodeFailed.delete(id);
   if(activePackId() === id){
@@ -158,18 +206,25 @@ export async function loadGraph(coords, opts){
   if(!id) return null;
   if(switchActive && id !== activePackId()) await setActivePack(id);
   if(decoded && decoded.id === id) return decoded.graph;
-  const row = await idb.get(STORE, id);
-  if(!row || !row.buf) return null;
-  try {
-    const graph = decodePack(row.buf);
-    decoded = { id, graph };
-    return graph;
-  } catch(e){
-    // A corrupt pack must not wedge every future run; remember and move on.
-    console.warn('road pack unusable, ignoring:', e);
-    decodeFailed.add(id);
-    return null;
-  }
+  // One read + one decode per district, shared by every caller that arrives
+  // while it is running: the pack is tens of megabytes and the decode takes
+  // seconds on a phone, so unguarded callers arriving together used to pay for
+  // the read and the decode once each.
+  return shareInFlight(loading, id, async () => {
+    const gen = loadGen;                 // noted BEFORE the read
+    const row = await idb.get(STORE, id);
+    if(!row || !row.buf) return null;
+    try {
+      const graph = await decodeGraph(row.buf);
+      if(gen === loadGen) decoded = { id, graph };
+      return graph;
+    } catch(e){
+      // A corrupt pack must not wedge every future run; remember and move on.
+      console.warn('road pack unusable, ignoring:', e);
+      decodeFailed.add(id);
+      return null;
+    }
+  });
 }
 
 // How much of a run this graph can actually measure. Returns
@@ -186,4 +241,4 @@ export function coverage(graph, coords){
 }
 
 // Test seam + a way for Settings to force a re-read after a delete/download.
-export function resetGraphCache(){ decoded = null; decodeFailed.clear(); }
+export function resetGraphCache(){ decoded = null; decodeFailed.clear(); loadGen++; }
