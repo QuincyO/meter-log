@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { createPressHold } from '../js/press-hold.js';
+import { createPressHold, createHoldDetector } from '../js/press-hold.js';
 
 // The 🧭 Optimize button's tap-vs-hold gesture. It has been rewritten twice — a
 // 5-tap secret, then a hold that blocked page scrolling — so the recognizer is
@@ -140,6 +140,128 @@ test('active reports whether a press is being tracked', () => {
   p.gesture.down(at(50, 100));
   assert.equal(p.gesture.active, true);
   p.gesture.up(at(50, 100));
+  assert.equal(p.gesture.active, false);
+});
+
+// ── createHoldDetector: hold only, taps stay native ─────────────────────────
+
+// The same fake clock as press(): the detector's only timer is the hold, so
+// `fire()` is "the finger stayed down long enough". The detector never fires a
+// tap — there is no onTap to record — so `calls` only ever collects 'hold'.
+function hold(opts = {}){
+  const calls = [];
+  let pending = null;
+  const gesture = createHoldDetector({
+    holdMs: 2000,
+    onHold: () => calls.push('hold'),
+    setTimeout: fn => { pending = fn; return 1; },
+    clearTimeout: () => { pending = null; },
+    ...opts,
+  });
+  return {
+    gesture,
+    calls,
+    armed: () => pending !== null,
+    fire(){
+      assert.ok(pending, 'the hold timer was not armed');
+      const fn = pending; pending = null; fn();
+    },
+  };
+}
+
+test('a press released before the timer fires nothing and eats nothing', () => {
+  const p = hold();
+  assert.equal(p.gesture.down(at(50, 100)), true);
+  p.gesture.up(at(50, 100));
+  assert.deepEqual(p.calls, [], 'the detector never fires a tap');
+  assert.equal(p.gesture.eatClick(), false, 'the button’s own click stays the tap');
+});
+
+test('a held press fires onHold once, and its synthetic click is eaten once', () => {
+  const p = hold();
+  p.gesture.down(at(50, 100));
+  p.fire();
+  assert.deepEqual(p.calls, ['hold']);
+  assert.equal(p.gesture.eatClick(), true, 'the click the browser synthesizes on release is eaten');
+  assert.equal(p.gesture.eatClick(), false, 'exactly once');
+  p.gesture.up(at(50, 100));
+  assert.deepEqual(p.calls, ['hold'], 'the release after a hold fires nothing else');
+});
+
+test('moving 11px before the timer aborts the hold; moving 10px does not', () => {
+  const a = hold();
+  a.gesture.down(at(50, 100));
+  assert.equal(a.gesture.move(at(61, 100)), true, 'the aborting move reports itself');
+  assert.equal(a.armed(), false, 'the hold timer is cleared by the abort');
+  a.gesture.up(at(61, 100));
+  assert.deepEqual(a.calls, []);
+
+  const b = hold();
+  b.gesture.down(at(50, 100));
+  assert.equal(b.gesture.move(at(60, 100)), false, 'exactly slop is still a hold in progress');
+  assert.equal(b.armed(), true);
+  b.fire();
+  assert.deepEqual(b.calls, ['hold']);
+});
+
+test('a move after the hold fired does not undo it', () => {
+  const p = hold();
+  p.gesture.down(at(50, 100));
+  p.fire();
+  assert.equal(p.gesture.move(at(50, 200)), false, 'the hold stands');
+  p.gesture.up(at(50, 200));
+  assert.deepEqual(p.calls, ['hold']);
+});
+
+test('cancel before the timer fires nothing and eats nothing', () => {
+  const p = hold();
+  p.gesture.down(at(50, 100));
+  assert.equal(p.gesture.cancel(at(50, 100)), true);
+  assert.equal(p.armed(), false);
+  assert.deepEqual(p.calls, []);
+  assert.equal(p.gesture.eatClick(), false);
+});
+
+test('a stale eat flag is cleared by the next down', () => {
+  const p = hold();
+  p.gesture.down(at(50, 100));
+  p.fire();                       // the hold fired…
+  // …but the synthetic click never arrived (the browser took the gesture over).
+  p.gesture.up(at(50, 100));      // up does not touch the eat flag
+  p.gesture.down(at(50, 100));    // the fresh press clears the stale flag
+  assert.equal(p.gesture.eatClick(), false);
+});
+
+test('a non-primary pointer and a non-left button are ignored by down', () => {
+  const p = hold();
+  assert.equal(p.gesture.down({ ...at(50, 100), isPrimary: false }), false);
+  assert.equal(p.gesture.down({ ...at(50, 100), button: 2 }), false);
+  assert.equal(p.armed(), false);
+  assert.equal(p.gesture.active, false);
+});
+
+test('events from another pointerId are ignored', () => {
+  const p = hold();
+  p.gesture.down(at(50, 100, 1));
+  assert.equal(p.gesture.move(at(90, 100, 2)), false);
+  assert.equal(p.gesture.up(at(50, 100, 2)), false);
+  assert.equal(p.gesture.cancel(at(50, 100, 2)), false);
+  assert.equal(p.gesture.active, true, 'the first press is still being tracked');
+  assert.equal(p.armed(), true);
+  p.gesture.up(at(50, 100, 1));
+  assert.equal(p.gesture.active, false);
+});
+
+test('active is true between down and up, false otherwise', () => {
+  const p = hold();
+  assert.equal(p.gesture.active, false);
+  p.gesture.down(at(50, 100));
+  assert.equal(p.gesture.active, true);
+  p.gesture.up(at(50, 100));
+  assert.equal(p.gesture.active, false);
+  p.gesture.down(at(50, 100));
+  assert.equal(p.gesture.active, true);
+  p.gesture.cancel(at(50, 100));
   assert.equal(p.gesture.active, false);
 });
 
