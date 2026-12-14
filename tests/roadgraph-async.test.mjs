@@ -122,3 +122,25 @@ test('decodePackAsync rejects with the same error decodePack throws', async () =
   badMagic[0] = 0x58;                                  // 'X'
   await assert.rejects(() => decodePackAsync(toArrayBuffer(badMagic)), /bad magic/);
 });
+// HOW makePause yields is load-bearing. scheduler.yield() queues its
+// continuation AHEAD of ordinary tasks: a decode yielding through it let taps
+// in but ran no timer, IndexedDB callback or fetch response for the whole
+// decode (3.2 s at 4x CPU throttle on the real district). A background-priority
+// task lets everything else go first.
+test('makePause yields through a background-priority task, never scheduler.yield', async () => {
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'scheduler');
+  const priorities = [];
+  Object.defineProperty(globalThis, 'scheduler', { configurable: true, writable: true, value: {
+    postTask(fn, opts){ priorities.push(opts && opts.priority); return Promise.resolve().then(fn); },
+    yield(){ throw new Error('scheduler.yield starves timers and IndexedDB; do not use it here'); },
+  } });
+  try {
+    const pause = makePause(0);
+    await pause();
+    await pause();
+    assert.deepEqual(priorities, ['background', 'background']);
+  } finally {
+    if(had) Object.defineProperty(globalThis, 'scheduler', had);
+    else delete globalThis.scheduler;
+  }
+});

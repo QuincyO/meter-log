@@ -1401,6 +1401,42 @@ The frontends and the spine communicate over a single JSON-over-HTTP protocol, a
   a **known-bad pack is filtered out before the scoring**, or one corrupt district
   wins the run and hides the good one beside it. `js/districts.js` is in `SHELL`
   and its absence there means phones keep the old single-pack behaviour silently.
+- **Road work on the pack must yield, and a "loading" label is not the thing that
+  is slow.** The 2026-12-14 freeze was reported as "unresponsive while it says
+  Loading recent days…". That label wraps a network call and blocks nothing. What
+  ran beside it was the worklist's route timer (`applyTodayAnchor` →
+  `estimateTravel` → `roadTravelFromCoords`): a 74 MB read, a decode and an N×N
+  matrix, all synchronous, at boot, after every logged stop, on Download and on
+  the Drive screen's 3-minute refresh. Four traps, all still live:
+  (1) **Use `decodePackAsync` / `matrixAsync` on any path nobody tapped for.**
+  The sync `decodePack` / `matrix` are for tests, tools and the audit page.
+  `matrixRow`, `path` and `pathDetail` are still sync: one search each, fine for
+  one, a freeze in a loop. `makePause` waits on a **background-priority task**,
+  never `scheduler.yield()`: that one resumes ahead of ordinary tasks, so taps
+  got in while every timer, IndexedDB callback and fetch response waited out the
+  whole decode. A tap that "works" but whose save never lands is still a freeze.
+  (2) **A district is not small.** It was 41k nodes when
+  this code was written and is 856,735 now. Any "it's a few milliseconds" comment
+  about the pack is from before; measure on `maps/owen-sound-meg.pack`, at 4× CPU
+  throttle, before trusting one. (3) **One pin on a road end nothing can drive
+  into used to make every search scan the whole district** (4.3 s vs 14 ms for 24
+  stops). `g.reach` fixes that inside `dijkstra`; don't add a second early-exit
+  rule beside it, and don't drop the "every seeded source is marked" condition,
+  which is what makes skipping an unmarked target exact rather than a guess.
+  (4) **Skew:** `route.js` and `roadpack.js` reach `matrixAsync`,
+  `decodePackAsync` and `makePause` through `import * as` + `typeof`, falling back
+  to the sync forms beside an older cached `roadgraph.js`. A named import of a new
+  `roadgraph.js` export is a link error that takes the capture page down.
+  Reproduce with real long tasks, not a hunch: headless Edge, 4× CPU throttle, the
+  real pack in `roadPacks`, a seeded worklist with one pin on an unreachable road
+  end (VERIFY.md §3 for the launch and the spine stub). Measure three things, not
+  one: the longest gap between 50 ms timer ticks, the longest gap between frames,
+  and the delay on taps sent through CDP. A `longtask` observer alone missed
+  stalls, and timers alone would have missed that taps still worked. Launch Edge
+  with `--disable-background-timer-throttling`, or a headless page reports fake
+  1-second stalls. Left out on purpose: a Web Worker (a second decoded copy is
+  ~190 MB, and the file would sit outside `SHELL`). It is the next step only if a
+  far-spread list (60+ km) still stutters; a healthy row there is ~50 ms on a PC.
 
 - **Spine reads are cached at two levels (`Code.gs` `rows()`).** Per-request memo (`ROWS_MEMO`) for every tab, plus a cross-request `CacheService` copy for the small slow-changing tabs (`Employees`/`Teams`/`Captains`/`Subs`/`Metrics` — `CACHED_TABS`). **Any code that writes a tab must call `bustRows(tab)`** (the shared helpers `upsertByHeader`/`upsertDayRow`/`deleteDayRows`/`setDayFields`/`ensureName`/`deleteName` already do) or a read later in the same request — or a roster read for up to 6h — sees stale data. Don't add big/hot tabs (`Stops`, `Downtime`, …) to `CACHED_TABS`: they exceed the 100KB/key limit and are written on every log.
 

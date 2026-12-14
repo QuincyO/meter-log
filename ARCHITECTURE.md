@@ -834,9 +834,45 @@ log). The captured data is identical; what changes is the chrome and the PDF.
     phone with no district of its own that polyline is the planner's OSRM path
     and can genuinely be stale. A leg the pack can't carry is simply absent from
     the result, which every caller already draws straight.
-  - **The pack stores only raw arrays.** The adjacency (CSR) and the snapping grid
-    are rebuilt at decode time — both O(segments) and a few milliseconds — which
-    keeps the format small and the writer simple. Decode is not the slow part.
+  - **The pack stores only raw arrays.** The adjacency (CSR), the reach mask and
+    the snapping grid are rebuilt at decode time, which keeps the format small and
+    the writer simple. That was a few milliseconds when a district was 41k nodes.
+    The current one is 856,735 nodes and 1,091,864 segments in 74 MB: decode is
+    about half a second on a PC and several seconds on a phone, nearly all of it
+    the snapping grid's two passes over every segment.
+  - **Routing work must not hold the UI thread.** The worklist prices its ETAs on
+    the pack at boot, after every logged stop, on Download and on the Drive
+    screen's 3-minute refresh, with nobody having tapped anything. So the two heavy
+    jobs come in a yielding form, `decodePackAsync` and `matrixAsync`, driven by
+    `makePause(12)`: work for about 12 ms, then wait for one
+    **background-priority task** (`scheduler.postTask`, `setTimeout` where that is
+    missing) and carry on. Not `scheduler.yield()`: its continuation runs ahead of
+    ordinary tasks, so taps got in but no timer, IndexedDB callback or fetch
+    response ran until the decode was over (3.2 s at 4× CPU throttle). Each is
+    **one generator** (`decodeSteps`, `matrixSteps`) drained two ways, so the sync
+    and async forms cannot drift. A matrix yields **between rows, never inside
+    one**, because every search shares `g._scratch`. `loadGraph` shares one
+    in-flight read + decode per district (`shareInFlight`), so callers that arrive
+    while 74 MB is still being read wait for it instead of reading and decoding
+    again.
+  - **The reach mask (`g.reach`) is what keeps one bad pin from costing seconds.**
+    A search stops early once every wanted node is settled. A wanted node on a
+    road end nothing can drive into (1.3% of this district's nodes: 11,450) never
+    settles, and without the mask each of the N searches of a matrix ran to the
+    4-hour cap across the whole district: 4.3 s for 24 stops on a PC, where the
+    same list without that one stop took 14 ms. `buildReach` marks, at decode,
+    every node a forward search from a hub reaches (the first of four seeds that
+    reaches over half the nodes; none does ⇒ `null` and nothing changes).
+    `dijkstra` then leaves unmarked wanted nodes out of its count, **only when
+    every seeded source node is itself marked**. That condition is what makes it
+    exact: the marks are closed under reachability, so from a marked source an
+    unmarked node cannot be reached at all. No answer changes.
+  - **The stop matrix cache grows; it is not replaced.** `stopMatrix`
+    (`js/route.js`) keeps every stop it has measured on the current graph and, on
+    a miss, measures the union (fresh past 400 stops, or on another graph). It was
+    a single slot replaced on any miss, and `applyTodayAnchor` (all pending
+    orders) and the pace card (today's orders, done ones included) ask for
+    different sets, so each call threw the other's matrix away.
   - **`snap` splits a segment without mutating the graph.** It returns the metres
     to each end (`toFromM`/`toToM`, scaled so they sum to the pack's `segLen`), and
     the search is seeded at both endpoints with those partial costs. Same-segment

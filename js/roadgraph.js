@@ -17,11 +17,13 @@
 // segments with a speed and a oneway bit, and the shape points for drawing —
 // which lands a ~150 km district at a few MB.
 //
-// THE PACK STORES ONLY RAW ARRAYS. The adjacency (CSR) and the snapping grid
-// are rebuilt at decode time: both are O(segments) and take a few milliseconds
-// even for a couple hundred thousand segments, and leaving them out of the file
-// keeps the format small and the writer simple. Don't "optimize" them into the
-// pack without measuring — the decode is not the slow part.
+// THE PACK STORES ONLY RAW ARRAYS. The adjacency (CSR), the reach mask and the
+// snapping grid are rebuilt at decode time, and leaving them out of the file
+// keeps the format small and the writer simple. That rebuild is NOT free any
+// more: the district grew from 41k nodes to 856k, and decoding it is about half
+// a second on a PC and several on a phone, nearly all of it the grid's two
+// passes over every segment. That is why decodePackAsync exists: anything that
+// decodes without the user having tapped for it must use the yielding form.
 
 // ── pack format ──────────────────────────────────────────────────────────────
 // Little-endian throughout. Header is a fixed 64 bytes; every section after it
@@ -146,14 +148,28 @@ function align4(n){ return (n + 3) & ~3; }
 // unless budgetMs has passed since it last yielded (or since it was made);
 // then it yields one real task and restarts its clock. With a budget of 0 it
 // yields on every call; with a huge budget it never does.
+//
+// HOW it yields matters, and scheduler.yield() is the WRONG tool here. Its
+// continuation is queued AHEAD of ordinary tasks, so a decode that yields
+// through it lets taps and frames in but starves every timer, IndexedDB
+// callback and fetch response until the whole decode is over. Measured at 4x
+// CPU throttle on the real district: taps handled in 13 ms, but no timer ran
+// for 3.2 s. A background-priority task is the opposite: everything else the
+// page has queued goes first and the road work takes what is left. setTimeout
+// is the fallback where scheduler.postTask does not exist (and in node).
+function nextTask(){
+  const sch = globalThis.scheduler;
+  if(sch && typeof sch.postTask === 'function')
+    return sch.postTask(() => {}, { priority: 'background' });
+  return new Promise(r => setTimeout(r, 0));
+}
 export function makePause(budgetMs = 12){
   let last = performance.now();
   return async function pause(){
-    const now = performance.now();
-    if(now - last < budgetMs) return;
-    last = now;
-    if(typeof globalThis.scheduler?.yield === 'function') await globalThis.scheduler.yield();
-    else await new Promise(r => setTimeout(r, 0));
+    if(performance.now() - last < budgetMs) return;
+    await nextTask();
+    // Restart the clock AFTER the wait: whatever ran in between is not ours.
+    last = performance.now();
   };
 }
 
