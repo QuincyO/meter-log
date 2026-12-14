@@ -1696,6 +1696,30 @@ scheme, and that is the iPhone percent-encoding bug the tally's date line exists
 import — the skew rule, on the handler that logs a stop.
 Pinned by `tests/uti-note-copy.test.mjs`.
 
+**Hidden: hold either PDF button two seconds for a PDF with old J numbers.** Holding
+**Finish day** or **Generate daily log** opens a popup: *Yes, add Old J#* runs the button's
+normal action with `summary.showOldJ = true`, *No* runs it normally, and *Cancel* or a
+backdrop tap does nothing. The hold never closes the day by itself. The flag adds an
+**Old J#** column after New J# on the **land** sheet only (`renderLandDailyLog`; the boat
+sheet has always printed Old J #). It is deliberately left out of `USER-GUIDE.md`, at the
+owner's request. Four things to keep:
+(1) **the tap stays the native `click`.** The hold uses `press-hold.js createHoldDetector`,
+which never fires a tap, and not `createPressHold`, which fires its tap from `pointerup`.
+iOS refuses the tally's clipboard write anywhere but inside a real click. After a fired
+hold, each handler's first line (`eatClick()`) eats the click the browser synthesizes on
+release, exactly once. A `click` listener doing that job would eat taps too;
+(2) **the popup answers by calling the handler directly**, as
+`$(id).onclick({ pdfOpts:{ oldJ } })`, synchronously inside the Yes/No click. That keeps
+`copyDayTally()` inside a gesture, and a call carrying `pdfOpts` is never eaten;
+(3) **skew:** `createHoldDetector` is reached through `import * as pressHoldLib` plus a
+`typeof` check, the popup is built in JS (no new `index.html` ids, no CSS), and the binding
+sits in a top-level try/catch. On old cached files the hold is simply missing and taps
+still work. An old cached `dailylog.js` ignores `showOldJ` and prints the normal sheet;
+(4) **the button takes pointer capture on `pointerdown`.** The popup opens under a finger
+that is still down, and without capture the release would land on the popup.
+Pinned by `tests/pdf-old-j-hold.test.mjs`, `tests/daily-log-old-j.test.mjs` and the
+`createHoldDetector` cases in `tests/press-hold.test.mjs`.
+
 ## Security note
 
 `SHARED_TOKEN` and the Web App URL sit in client-side source on GitHub Pages, which serves every file publicly. That holds **even from a private repo**. So the token proves only "this came from the app", and anyone can call the spine with it. Treat it as public. Two layers sit on top (2026-10-14):
