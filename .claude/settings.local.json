@@ -9,7 +9,18 @@
       "Bash(graphify --version)",
       "Bash(graphify install *)",
       "Read(//c/Users/Quincy/.claude/skills/graphify/**)",
-      "Read(//c/Users/Quincy/.claude/skills/graphify/references/**)"
+      "Read(//c/Users/Quincy/.claude/skills/graphify/references/**)",
+      "PowerShell(git stash pop)",
+      "PowerShell(git diff .claude/settings.local.json; Write-Output \"--- stash vs worktree ---\"; git diff stash@{0} -- .claude/settings.local.json)",
+      "PowerShell(git stash drop)",
+      "Bash(git push origin main)",
+      "PowerShell(git push origin main)"
+    ]
+  },
+  "autoMode": {
+    "allow": [
+      "$defaults",
+      "In the meter-log repository, a plain `git push origin main` (no --force, no other remote or branch) is the owner's standing deploy step, including when it follows `git add` and `git commit` in the same command. AGENTS.md tells agents to commit and push when work is complete."
     ]
   }
 }
