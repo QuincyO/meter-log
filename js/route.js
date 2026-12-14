@@ -1248,7 +1248,10 @@ export async function stopMatrix(graph, stops){
     const mkeys = measuredSet.map(coordKey);
     stopMatrixCache = { graph, index: new Map(mkeys.map((k, i) => [k, i])),
       T, est, snapped, coords: measuredSet };
-    return { cache: stopMatrixCache, at: mkeys.map(k => stopMatrixCache.index.get(k)) };
+    // `at` maps REQUESTED stops to measured indexes — same shape as the hit path.
+    // Built from `keys`, not `mkeys`: the measured set can be a union larger than
+    // the request, and the caller reads cache.T[at[i]][at[j]] per requested stop.
+    return { cache: stopMatrixCache, at: keys.map(k => stopMatrixCache.index.get(k)) };
   });
   // A failed build must not break the queue: the queue keeps the swallowed copy,
   // the caller keeps the real one.

@@ -97,6 +97,37 @@ test('cached times equal matrix times, for every set asked', async () => {
   }
 });
 
+test('the miss call itself returns `at` for the requested stops, not the union', async () => {
+  resetTravelCache();
+  const g = buildGraph();
+  const a = await stopMatrix(g, A);
+  const b = await stopMatrix(g, B); // a MISS: measures the union A ∪ B
+  assert.equal(a.at.length, A.length, 'the first ask maps its own stops');
+  assert.equal(b.at.length, B.length,
+    'the miss maps the REQUESTED stops, not the whole measured set');
+  // Read every cell through each call's OWN returned `at`: if the miss path ever
+  // hands back union-sized indexes again, the caller prices ETAs with another
+  // stop's time and these cells disagree with matrix() immediately.
+  for(const [X, r] of [[A, a], [B, b]]){
+    const full = matrix(g, X);
+    for(let i = 0; i < X.length; i++){
+      for(let j = 0; j < X.length; j++){
+        assert.equal(r.cache.T[r.at[i]][r.at[j]], full.T[i][j],
+          `pair ${i},${j} read through the miss call's own at`);
+      }
+    }
+  }
+});
+
+test('duplicate requested stops map to the one measured index', async () => {
+  resetTravelCache();
+  const g = buildGraph();
+  const d = await stopMatrix(g, [at(0), at(2), at(0)]);
+  assert.equal(d.at.length, 3, 'one entry per REQUESTED stop');
+  assert.equal(d.at[0], d.at[2], 'the duplicate maps to the same measured index');
+  assert.equal(travelCacheStats().stops, 2, 'the duplicate is not measured twice');
+});
+
 test('two concurrent callers for the same stops measure once', async () => {
   resetTravelCache();
   const g = buildGraph();
