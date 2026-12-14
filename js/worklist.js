@@ -1541,6 +1541,11 @@ function updateRouteProgress(p){
   if(!prog) return;
   if(p.phase === 'locate') prog.textContent = 'Getting your location…';
   else if(p.phase === 'geocode') prog.textContent = `Looking up addresses ${p.done}/${p.total}…`;
+  // The offline map's own step. It reports no 'matrix' phase, so without this line
+  // the label sat on "Looking up addresses N/N…" for as long as the roads took to
+  // measure, and read as a lookup that had hung on the last address.
+  else if(p.phase === 'provider' && p.provider === 'roadgraph' && p.status === 'attempted')
+    prog.textContent = 'Measuring roads on the offline map…';
   else if(p.phase === 'matrix') prog.textContent = p.total ? `Getting road distances ${p.done}/${p.total}…` : 'Getting road distances…';
   else if(p.phase === 'solve') prog.textContent = 'Finding the best order…';
 }
