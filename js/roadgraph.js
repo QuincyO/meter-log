@@ -138,6 +138,25 @@ function metresBetween(aLat, aLng, bLat, bLng){
 
 function align4(n){ return (n + 3) & ~3; }
 
+// Why this exists: decodePack and matrix are the two heaviest things the page
+// does on the UI thread (a district decode is ~1M segments; a matrix is one
+// Dijkstra per stop), and run synchronously they freeze the screen. The async
+// twins below (decodePackAsync / matrixAsync) drain the SAME generator bodies
+// in chunks; makePause is the chunker they share. A call resolves at once
+// unless budgetMs has passed since it last yielded (or since it was made);
+// then it yields one real task and restarts its clock. With a budget of 0 it
+// yields on every call; with a huge budget it never does.
+export function makePause(budgetMs = 12){
+  let last = performance.now();
+  return async function pause(){
+    const now = performance.now();
+    if(now - last < budgetMs) return;
+    last = now;
+    if(typeof globalThis.scheduler?.yield === 'function') await globalThis.scheduler.yield();
+    else await new Promise(r => setTimeout(r, 0));
+  };
+}
+
 // ── binary min-heap over parallel typed arrays ───────────────────────────────
 // Grows by doubling. Kept local rather than pulled from anywhere because the
 // repo has no package manager and this is 40 lines.
@@ -307,7 +326,12 @@ function buildAdjacency(g){
 // with trust, an unmarked wanted node can never be reached, and not waiting
 // for it changes no result. That is what lets a search stop early even when a
 // wanted node sits on a road end nothing can drive into.
-function buildReach(g){
+//
+// A generator, not a plain function: the async decode drains it chunk by
+// chunk, yielding every 65536 dequeued nodes so a phone can keep the screen
+// alive through the search. The sync path drains the same generator in a
+// loop — one body of work, two ways to run it.
+function* buildReach(g){
   const n = g.nodeCount;
   if(!n){ g.reach = null; return; }
   const marks = new Uint8Array(n);
@@ -317,10 +341,11 @@ function buildReach(g){
   for(let k = 0; k < 4; k++){
     const seed = Math.floor(n * k / 4);
     marks.fill(0);
-    let head = 0, tail = 0, reached = 0;
+    let head = 0, tail = 0, reached = 0, popped = 0;
     marks[seed] = 1; queue[tail++] = seed; reached++;
     while(head < tail){
       const node = queue[head++];
+      if(++popped % 65536 === 0) yield;
       for(let i = g.adjOff[node]; i < g.adjOff[node + 1]; i++){
         const nxt = g.adjTo[i];
         if(!marks[nxt]){ marks[nxt] = 1; queue[tail++] = nxt; reached++; }
@@ -336,7 +361,10 @@ function buildReach(g){
 // SAMPLING along their shape rather than by bbox: a collapsed rural chain can
 // be kilometres long and diagonal, and its bbox would touch hundreds of cells
 // it never actually passes through.
-function buildGrid(g){
+//
+// A generator like buildReach: yields every 2048 segments of each of its two
+// passes so decodePackAsync can hand control back between chunks.
+function* buildGrid(g){
   const { bbox, segCount } = g;
   const spanLatM = metresBetween(bbox.minLat, bbox.minLng, bbox.maxLat, bbox.minLng);
   const spanLngM = metresBetween(bbox.minLat, bbox.minLng, bbox.minLat, bbox.maxLng);
@@ -373,12 +401,18 @@ function buildGrid(g){
   };
   const cellCount = rows * cols;
   const counts = new Uint32Array(cellCount + 1);
-  for(let s = 0; s < segCount; s++) visit(s, cell => { counts[cell]++; });
+  for(let s = 0; s < segCount; s++){
+    visit(s, cell => { counts[cell]++; });
+    if((s + 1) % 2048 === 0) yield;
+  }
   const cellOff = new Uint32Array(cellCount + 1);
   for(let i = 0, run = 0; i <= cellCount; i++){ cellOff[i] = run; run += counts[i] || 0; }
   const cellSeg = new Uint32Array(cellOff[cellCount]);
   const cursor  = cellOff.slice(0, cellCount);
-  for(let s = 0; s < segCount; s++) visit(s, cell => { cellSeg[cursor[cell]++] = s; });
+  for(let s = 0; s < segCount; s++){
+    visit(s, cell => { cellSeg[cursor[cell]++] = s; });
+    if((s + 1) % 2048 === 0) yield;
+  }
   g.grid = { rows, cols, cellOff, cellSeg, cellOfLatLng };
 }
 
@@ -386,7 +420,12 @@ function buildGrid(g){
 // an unknown version, or a buffer too short for its own declared counts —
 // callers (js/roadpack.js) treat a throw as "this pack is unusable, delete it"
 // rather than trying to route on half a district.
-export function decodePack(buffer){
+//
+// The work lives in ONE generator, decodeSteps, drained two ways: decodePack
+// loops it to completion in one go (the old synchronous behaviour), and
+// decodePackAsync awaits pause() after every yield so the UI thread keeps
+// breathing on a phone. Same graph either way — the body is written once.
+function* decodeSteps(buffer){
   const bytes = buffer.byteLength;
   const view  = new DataView(buffer);
   const head  = readHeader(view, bytes);
@@ -403,9 +442,13 @@ export function decodePack(buffer){
   if(g.shapeOff[head.segCount] !== head.shapeCount)
     throw new Error('road pack: shape index does not match shape count');
   buildAdjacency(g);
-  buildReach(g);
-  buildGrid(g);
+  yield;
+  yield* buildReach(g);
+  yield;
+  yield* buildGrid(g);
+  yield;
   buildStreetIndex(g);
+  yield;
   // Scratch reused across every Dijkstra on this graph. The generation stamp
   // means a new source costs no clearing pass over 200k nodes.
   g._scratch = {
@@ -419,6 +462,25 @@ export function decodePack(buffer){
     heap: makeHeap(Math.max(16, Math.min(head.nodeCount, 1 << 14))),
   };
   return g;
+}
+
+export function decodePack(buffer){
+  const it = decodeSteps(buffer);
+  let r = it.next();
+  while(!r.done) r = it.next();
+  return r.value;
+}
+
+// The same decode, handing control back between chunks instead of freezing
+// the thread. `pause` is optional and defaults to makePause()'s 12 ms budget.
+export async function decodePackAsync(buffer, pause = makePause()){
+  const it = decodeSteps(buffer);
+  let r = it.next();
+  while(!r.done){
+    await pause();
+    r = it.next();
+  }
+  return r.value;
 }
 
 // ── offline geocoding ────────────────────────────────────────────────────────
@@ -1040,15 +1102,42 @@ function sameSegmentDirect(g, a, b){
 // `snapped` is a per-coordinate boolean: false means that stop was off-network
 // (nothing within SNAP_RADIUS_M) and its whole row/column is Infinity, which is
 // the caller's cue to price it crow-flies via straightLineNode().
-export function matrix(g, coords){
+//
+// Like decodePack, the work lives in ONE generator (matrixSteps) drained two
+// ways: matrix() loops it to completion, matrixAsync() awaits pause() after
+// every row. A yield sits after each fillRow and never inside one — every
+// search shares g._scratch, and a pause mid-row would let another search
+// overwrite it.
+function* matrixSteps(g, coords){
   const n = coords.length;
   const snaps = coords.map(c => snap(g, c));
   const D = Array.from({ length: n }, () => new Array(n).fill(Infinity));
   const T = Array.from({ length: n }, () => new Array(n).fill(Infinity));
   for(let i = 0; i < n; i++){ D[i][i] = 0; T[i][i] = 0; }
-  for(let i = 0; i < n; i++)
+  for(let i = 0; i < n; i++){
     if(snaps[i]) fillRow(g, snaps[i], snaps, D[i], T[i], i);
+    yield;
+  }
   return { D, T, snapped: snaps.map(Boolean) };
+}
+
+export function matrix(g, coords){
+  const it = matrixSteps(g, coords);
+  let r = it.next();
+  while(!r.done) r = it.next();
+  return r.value;
+}
+
+// The same matrix, handing control back between rows instead of freezing the
+// thread. `pause` is optional and defaults to makePause()'s 12 ms budget.
+export async function matrixAsync(g, coords, pause = makePause()){
+  const it = matrixSteps(g, coords);
+  let r = it.next();
+  while(!r.done){
+    await pause();
+    r = it.next();
+  }
+  return r.value;
 }
 
 // One origin's row of the matrix, written into the caller's `dRow`/`tRow`. `self`
