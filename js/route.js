@@ -32,6 +32,7 @@ import { idb } from './idb.js';
 import { store } from './store.js';
 import { stamp, localDate } from './time.js';
 import { matrix as roadGraphMatrix, matrixRow, path as roadGraphPath, geocodeAddress, hasAddresses } from './roadgraph.js';
+import * as roadGraphLib from './roadgraph.js';
 import { loadGraph, coverage } from './roadpack.js';
 import { directionsBetween, canGiveDirections } from './directions.js';
 
@@ -885,6 +886,17 @@ export function encodePolyline(points, precision = 5){
 // day against a map that stops halfway.
 const LOCAL_MIN_COVERAGE = 0.8;
 
+// One helper measures a matrix, sync or yielding. A phone can run this file
+// beside an OLDER cached roadgraph.js (the service worker caches each file on
+// its own schedule), and a missing NAMED import of matrixAsync would be a link
+// error that kills the whole page — so the yielding path is reached through the
+// namespace object and a typeof guard, not through the named import above.
+async function measureMatrix(graph, coords){
+  if(typeof roadGraphLib.matrixAsync === 'function')
+    return roadGraphLib.matrixAsync(graph, coords);
+  return roadGraphMatrix(graph, coords);
+}
+
 // `opts` is forwarded to loadGraph — see its `switchActive` note; the ETA path
 // measures without adopting a district.
 async function localGraphMatrix(coords, opts){
@@ -899,7 +911,7 @@ async function localGraphMatrix(coords, opts){
   if(cov.ratio < LOCAL_MIN_COVERAGE)
     return { error: `offline map covers only ${cov.covered}/${cov.total} stops` };
 
-  const { D, T, snapped } = roadGraphMatrix(graph, coords);
+  const { D, T, snapped } = await measureMatrix(graph, coords);
   // REPAIR PASS — load-bearing. The solver (and every metre total downstream)
   // assumes finite distances; a single Infinity from a stop that snapped to no
   // road, or to a genuinely disconnected island, would poison the whole tour.
@@ -1144,48 +1156,104 @@ function travelFrame(items, startCoord, homeCoord){
     homeIndex: homeC ? coords.length - 1 : null };
 }
 
-// The stop×stop road matrix, cached. Between two Optimizes the pending set only
-// ever SHRINKS — a logged stop leaves pendingOf — so a day measured once stays a
-// cache hit for the rest of the day, and the shrinking sets are served by index
-// remapping rather than by re-measuring. Any stop the cache has never seen (a
-// Download, an added order, tomorrow's chunk arriving) rebuilds the whole thing,
-// which is the same cost Optimize already pays and at roughly the same frequency.
+// The stop×stop road matrix, cached — and the cache GROWS. The worklist asks for
+// ALL pending orders while the pace card asks for today's orders plus the done
+// ones: two callers with different stop sets. A cache that replaced itself on any
+// miss would have the two evicting each other all day, one road search per stop,
+// so a miss measures the UNION of what is cached and what is asked for, and both
+// sets are served from one matrix — capped at STOP_MATRIX_MAX stops; past the cap,
+// or on a different graph, the requested set alone is measured. Between two
+// Optimizes the pending set only ever SHRINKS — a logged stop leaves pendingOf —
+// so a day measured once stays a cache hit for the rest of the day.
 //
 // Keyed on the decoded graph OBJECT, not a pack id: roadpack.js drops `decoded`
 // whenever the active district moves, so identity failing is exactly the signal
 // that the map underneath these numbers changed.
 let stopMatrixCache = null;
+const STOP_MATRIX_MAX = 400;
 const coordKey = c => `${c.lat.toFixed(6)},${c.lng.toFixed(6)}`;
-// A test seam, like roadpack.js resetGraphCache — neither is wired into the app,
-// and this one does not need to be: downloading or deleting a pack already drops
-// roadpack.js's `decoded`, so the next loadGraph hands back a different object and
-// the identity check above rebuilds. Anything that adds a way to change a graph
-// IN PLACE has to call this, or a stale matrix outlives the map it was measured on.
-export function resetTravelCache(){ stopMatrixCache = null; }
+// Test seams, like roadpack.js resetGraphCache — none are wired into the app, and
+// they do not need to be: downloading or deleting a pack already drops roadpack.js's
+// `decoded`, so the next loadGraph hands back a different object and the identity
+// check above rebuilds. Anything that adds a way to change a graph IN PLACE has to
+// call resetTravelCache, or a stale matrix outlives the map it was measured on.
+let stopMatrixBuilds = 0;
+// Builds are queued so two concurrent callers for the same stops measure once:
+// each call chains its work behind the last, and the work re-checks for a hit
+// before measuring. A failed build must not break the queue for the next call.
+let stopMatrixQueue = Promise.resolve();
+// The truck's origin row, memoized between re-anchors — see roadTravelFromCoords.
+let originRowMemo = null;
 
-function stopMatrix(graph, stops){
-  const keys = stops.map(coordKey);
-  const c = stopMatrixCache;
-  if(c && c.graph === graph && keys.every(k => c.index.has(k)))
-    return { cache: c, at: keys.map(k => c.index.get(k)) };
+export function resetTravelCache(){
+  stopMatrixCache = null;
+  stopMatrixBuilds = 0;
+  originRowMemo = null;
+}
+// Test seam: how many matrices have actually been measured since the last reset,
+// and how many stops the live cache holds.
+export function travelCacheStats(){
+  return { builds: stopMatrixBuilds,
+    stops: stopMatrixCache ? stopMatrixCache.coords.length : 0 };
+}
 
-  const { T, snapped } = roadGraphMatrix(graph, stops);
-  // REPAIR PASS — load-bearing, and the same one localGraphMatrix runs: the
-  // scheduler assumes finite times, and a single Infinity from a stop that snapped
-  // to no road (or to a disconnected island) would poison the day. Repaired pairs
-  // are remembered rather than counted, so a subset that no longer contains the
-  // unroutable stop can still be reported as exact.
-  const H = haversineMatrix(stops);
-  const est = stops.map(() => stops.map(() => false));
-  for(let i = 0; i < T.length; i++){
-    for(let j = 0; j < T.length; j++){
-      if(i === j || Number.isFinite(T[i][j])) continue;
-      T[i][j] = H[i][j] * CROW_MIN_PER_METRE;
-      est[i][j] = true;
+export async function stopMatrix(graph, stops){
+  const next = stopMatrixQueue.then(async () => {
+    const keys = stops.map(coordKey);
+    const c = stopMatrixCache;
+    // A hit is unchanged: the same graph object and every requested key measured.
+    if(c && c.graph === graph && keys.every(k => c.index.has(k)))
+      return { cache: c, at: keys.map(k => c.index.get(k)) };
+
+    // What to measure. Same graph: the UNION of the cached coords and the
+    // requested stops the cache has not seen — that is what stops the two callers
+    // evicting each other. Different graph, no cache, or a union past the cap:
+    // the requested stops alone, duplicates by key removed.
+    let measuredSet = null;
+    if(c && c.graph === graph){
+      measuredSet = c.coords.slice();
+      const added = new Set();
+      for(let i = 0; i < stops.length; i++){
+        if(c.index.has(keys[i]) || added.has(keys[i])) continue;
+        added.add(keys[i]);
+        measuredSet.push(stops[i]);
+      }
     }
-  }
-  stopMatrixCache = { graph, index: new Map(keys.map((k, i) => [k, i])), T, est, snapped };
-  return { cache: stopMatrixCache, at: keys.map((_, i) => i) };
+    if(!measuredSet || measuredSet.length > STOP_MATRIX_MAX){
+      const seen = new Set();
+      measuredSet = [];
+      for(let i = 0; i < stops.length; i++){
+        if(seen.has(keys[i])) continue;
+        seen.add(keys[i]);
+        measuredSet.push(stops[i]);
+      }
+    }
+
+    const { T, snapped } = await measureMatrix(graph, measuredSet);
+    stopMatrixBuilds++;
+    // REPAIR PASS — load-bearing, and the same one localGraphMatrix runs: the
+    // scheduler assumes finite times, and a single Infinity from a stop that snapped
+    // to no road (or to a disconnected island) would poison the day. Repaired pairs
+    // are remembered rather than counted, so a subset that no longer contains the
+    // unroutable stop can still be reported as exact.
+    const H = haversineMatrix(measuredSet);
+    const est = measuredSet.map(() => measuredSet.map(() => false));
+    for(let i = 0; i < T.length; i++){
+      for(let j = 0; j < T.length; j++){
+        if(i === j || Number.isFinite(T[i][j])) continue;
+        T[i][j] = H[i][j] * CROW_MIN_PER_METRE;
+        est[i][j] = true;
+      }
+    }
+    const mkeys = measuredSet.map(coordKey);
+    stopMatrixCache = { graph, index: new Map(mkeys.map((k, i) => [k, i])),
+      T, est, snapped, coords: measuredSet };
+    return { cache: stopMatrixCache, at: mkeys.map(k => stopMatrixCache.index.get(k)) };
+  });
+  // A failed build must not break the queue: the queue keeps the swallowed copy,
+  // the caller keeps the real one.
+  stopMatrixQueue = next.catch(() => {});
+  return next;
 }
 
 // TIER A — real road times from the downloaded district pack. The same measurement
@@ -1216,7 +1284,7 @@ export async function roadTravelFromCoords(items, startCoord, homeCoord){
   if(!graph) return null;
   if(coverage(graph, stops).ratio < LOCAL_MIN_COVERAGE) return null;
 
-  const { cache, at } = stopMatrix(graph, stops);
+  const { cache, at } = await stopMatrix(graph, stops);
   const n = f.coords.length, off = f.startIndex != null ? 1 : 0;
   const T = Array.from({ length: n }, () => new Array(n).fill(Infinity));
   let measured = true;
@@ -1229,10 +1297,17 @@ export async function roadTravelFromCoords(items, startCoord, homeCoord){
     }
   }
   if(origin){
-    // One Dijkstra: the only node that moved since the last re-anchor is the truck.
-    const row = matrixRow(graph, origin, stops);
+    // One Dijkstra, memoized: the only node that moved since the last re-anchor is
+    // the truck, and between re-anchors it usually has not moved at all. The memo
+    // is keyed on the cache OBJECT and the origin's coord, so every measured rebuild
+    // (which replaces the cache) and every new fix drops it; the row covers every
+    // CACHED stop, read through `at`.
+    const okey = coordKey(origin);
+    if(!originRowMemo || originRowMemo.cache !== cache || originRowMemo.key !== okey)
+      originRowMemo = { cache, key: okey, row: matrixRow(graph, origin, cache.coords) };
+    const row = originRowMemo.row;
     for(let j = 0; j < stops.length; j++){
-      const v = row.T[j];
+      const v = row.T[at[j]];
       if(Number.isFinite(v)){ T[originIndex][j + off] = v; continue; }
       T[originIndex][j + off] = haversine(origin, stops[j]) * CROW_MIN_PER_METRE;
       measured = false;
