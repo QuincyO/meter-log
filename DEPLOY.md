@@ -706,9 +706,11 @@ internet), and needs no `npm install`.
 6. **Reader:** the bot reads photos with Ollama's `qwen2.5vl:7b`
    (`ollama pull qwen2.5vl:7b`); change `model`/`ollamaUrl` in the config to use
    another. Ollama must be running: with it down, each photo is answered with
-   "the AI reader (Ollama) didn't answer". The tray (step 7) starts Ollama when it
-   turns the bot on, if `ollamaUrl` points at this PC and Ollama isn't already
-   running. Turning the bot off leaves Ollama running.
+   "the AI reader (Ollama) didn't answer". On the owner's PC, port 11434 is the GPU
+   router (scheduled task `Hermes-GpuRouter`, llama.cpp behind Ollama's API), not
+   Ollama itself. The tray (step 7) starts that task when it turns the bot on, if
+   `ollamaUrl` points at this PC and `/api/version` doesn't answer. It never starts
+   the Ollama app, which would take the port. Turning the bot off leaves it running.
 7. **Turn it on and off:** run
    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\wo-bot\tray.ps1 -Install`
    once. It adds **Work-order bot** to the Start menu.

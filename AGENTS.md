@@ -232,9 +232,13 @@ The frontends and the spine communicate over a single JSON-over-HTTP protocol, a
   hazard as any order added on another device, documented rather than fixed. It runs on
   Windows on purpose, switched on and off by a tray dot (`tools/wo-bot/tray.ps1`). The
   tray also keeps it to one copy, because Telegram gives a second poller 409 Conflict.
-  Turning the bot on also starts Ollama when the config's `ollamaUrl` is local and Ollama
-  isn't running. Turning it off leaves Ollama running, because other tools on this PC use
-  it too. A Docker container was tried and dropped on 2026-10-08. **Don't put an OCR engine back
+  Port 11434 on the owner's PC is a GPU router (scheduled task `Hermes-GpuRouter`) that
+  serves the models through llama.cpp and answers in Ollama's API. Turning the bot on
+  starts that task when the config's `ollamaUrl` is local and `/api/version` is silent;
+  it never starts the Ollama app, which would take the port from the router. Turning the
+  bot off leaves the router running, because other tools on this PC use it. `ocr.mjs`
+  sends `X-Session-Id: wo-bot` so the router never mistakes a photo for a step of another
+  chat; plain Ollama ignores the header. A Docker container was tried and dropped on 2026-10-08. **Don't put an OCR engine back
   beside the model.** Until 2026-10-26 Windows OCR read every photo too, and only numbers
   both readers reported were sent. Telegram shrinks a photo to ~1280 px on its long side,
   so a tall list photo arrives ~230 px wide. OCR then dropped or mangled the leading 9

@@ -13,8 +13,10 @@
 # second tray just says where the first is, and turning on first stops any
 # bot.mjs that was started some other way.
 #
-# Turning on also starts Ollama (the photo reader) when it isn't running and the
-# config points at this PC. Turning off leaves Ollama alone.
+# Turning on also starts the model server (the photo reader) when it doesn't
+# answer and the config points at this PC. On this PC that is the GPU router
+# (scheduled task Hermes-GpuRouter) on port 11434, which serves the models
+# through llama.cpp and answers in Ollama's API. Turning off leaves it alone.
 param([switch]$Install)
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
@@ -71,18 +73,17 @@ function Get-OtherBots {
 }
 function Test-On { [bool]($script:proc -and -not $script:proc.HasExited) }
 
-# Without Ollama every photo is answered "the AI reader (Ollama) didn't answer".
-# Returns a line for the balloon when Ollama can't be started, else nothing.
+# Without the model server every photo is answered "the AI reader (Ollama) didn't
+# answer". Starts the GPU router's scheduled task when its port is silent; never
+# the Ollama app, which would take that port from the router.
+# Returns a line for the balloon when it can't be started, else nothing.
 function Start-Ollama {
   $url = 'http://localhost:11434'
   try { $c = Get-Content (Join-Path $here 'config.local.json') -Raw | ConvertFrom-Json; if ($c.ollamaUrl) { $url = $c.ollamaUrl } } catch {}
   if (([Uri]$url).Host -notin 'localhost', '127.0.0.1') { return }
-  if (Get-Process 'ollama', 'ollama app' -ErrorAction SilentlyContinue) { return }
-  $app = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama app.exe'
-  $exe = (Get-Command ollama -ErrorAction SilentlyContinue).Source
-  if (Test-Path $app) { Start-Process $app }
-  elseif ($exe) { Start-Process $exe -ArgumentList 'serve' -WindowStyle Hidden }
-  else { return " Ollama isn't installed, so photos can't be read." }
+  try { $null = Invoke-WebRequest "$($url.TrimEnd('/'))/api/version" -UseBasicParsing -TimeoutSec 2; return } catch {}
+  try { Start-ScheduledTask -TaskName 'Hermes-GpuRouter' -ErrorAction Stop }
+  catch { return " The model server (task Hermes-GpuRouter) couldn't be started, so photos can't be read." }
 }
 
 function Start-Bot {

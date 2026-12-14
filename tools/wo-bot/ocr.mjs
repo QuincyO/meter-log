@@ -18,6 +18,10 @@ export async function visionRead(path, { ollamaUrl = 'http://localhost:11434', m
     const images = [(await readFile(path)).toString('base64')];
     const r = await fetch(ollamaUrl.replace(/\/+$/, '') + '/api/generate', {
       method: 'POST',
+      // Port 11434 on the desktop is the GPU router, not Ollama itself. This
+      // names the bot to it, so a photo is never mistaken for a step of a
+      // Hermes chat that happens to be running. Plain Ollama ignores it.
+      headers: { 'Content-Type': 'application/json', 'X-Session-Id': 'wo-bot' },
       body: JSON.stringify({ model, prompt: VLM_PROMPT, images, stream: false,
         keep_alive: '30m', options: { temperature: 0 } }),
       signal: AbortSignal.timeout(180000),
