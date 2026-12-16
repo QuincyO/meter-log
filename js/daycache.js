@@ -155,11 +155,13 @@ export async function cacheRecentDays(days = 7){
     () => apiGet('range', { installer:c.name, installerId:c.hNumber, from, to })); }
   catch { return; }
   if(!res || !res.ok || !Array.isArray(res.days)) return;
+  const pending = await idb.all('queue');
   for(const d of res.days){
     const key = `${c.name}|${d.date}`;
     const local = await idb.get('dayCache', key);
     const removedIds = (local && local.removedIds) || [];
     const stops    = mergePendingRows(d.stops,    local && local.stops, removedIds);
+    overlayGas(stops, pending);
     const downtime = mergePendingRows(d.downtime, local && local.downtime);
     await idb.put('dayCache', {
       stops, downtime,
@@ -170,6 +172,18 @@ export async function cacheRecentDays(days = 7){
       eodTravel: local && local.eodTravel,
       removedIds
     }, key);
+  }
+}
+
+// A server refresh can race an offline correction to an already-synced stop.
+// Replay only explicitly changed answers in queue order, keyed by stop id (a WO
+// can be revisited). A notes-only patch must not wipe an earlier answer.
+export function overlayGas(stops, queue){
+  const byId = new Map((stops || []).map(s => [s.id, s]));
+  for(const p of queue || []){
+    if(p._parked || p.action!=='updateStop' || !('gasProximity' in p)) continue;
+    const s = byId.get(p.id);
+    if(s) s.gasProximity = p.gasProximity;
   }
 }
 

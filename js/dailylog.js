@@ -6,7 +6,7 @@
 //
 // Layout mirrors Code.gs setupDailyLogTemplate(): an 8-row header grid of labeled
 // boxes (row 1-8), the table header, body rows (one per INSTALLED/UTI stop), and
-// a totals footer. The 8 columns keep the template's width proportions.
+// a totals footer. The boat header keeps the original eight columns.
 //
 // jsPDF ships as a UMD bundle (its ESM build isn't self-contained — it
 // bare-imports @babel/runtime) exposing `window.jspdf.jsPDF`. It is ~350KB the
@@ -47,7 +47,12 @@ const THEAD_H = 18;                  // table header row height
 const BROW_H  = 16;                  // body row height
 const FOOTER_H = 20;
 
-const TABLE_COLS = ['#','WO#','Old J #','New J # (or UTI reason)','Address','Island Name','Meter Read','Travel (min)'];
+const TABLE_COLS = ['#','WO#','Old J #','New J # (or UTI reason)','Address','Island Name','Meter Read','Gas/Propane','Travel (min)'];
+
+// Only an observed No prints N. Unverified UTIs and old logs print blank.
+function gasCell(stop){
+  return stop.gasProximity==='Y' || stop.gasProximity==='N' ? stop.gasProximity : '';
+}
 
 // Header grid boxes: [col, row, colspan, rowspan, label, valueKey]. Row/col are
 // 0-based into the 8×8 grid; mirrors setupDailyLogTemplate()'s merges + anchors.
@@ -168,6 +173,13 @@ export function renderDailyLog(summary){
     if(vkey)  put(x, y, w, h, values[vkey], { size:9, pad:4 });
   });
 
+  // Split the spare width of Island Name in the body only. The paper header
+  // grid and footer still use the original eight columns.
+  const bodyW = [...colW.slice(0,5), colW[5]-55, colW[6], 55, colW[7]];
+  const bodyX = [];
+  let bx = MARGIN;
+  for(const width of bodyW){ bodyX.push(bx); bx += width; }
+
   // ── table header ─────────────────────────────────────────────────────────
   let y = headTop + HEAD_ROWS*HROW_H;
   const drawTableHead = (yy) => {
@@ -176,8 +188,8 @@ export function renderDailyLog(summary){
       // becomes the current fill colour, so a single set-before-loop would leave
       // every cell after the first filled black.
       doc.setFillColor(238, 241, 245);
-      doc.rect(colX[i], yy, colW[i], THEAD_H, 'FD');
-      put(colX[i], yy, colW[i], THEAD_H, t, { bold:true, size:7.5, align:'center' });
+      doc.rect(bodyX[i], yy, bodyW[i], THEAD_H, 'FD');
+      put(bodyX[i], yy, bodyW[i], THEAD_H, t, { bold:true, size:7.5, align:'center' });
     });
     return yy + THEAD_H;
   };
@@ -202,12 +214,12 @@ export function renderDailyLog(summary){
     const travel = t==='~' ? '~' : (t==null || t===0 ? '' : String(t));
     const cells = [
       String(i+1), x.workOrderId||'', x.oldJNumber||'', note4,
-      locLabel(x), '', (x.status==='INSTALLED' ? reads : ''), travel
+      locLabel(x), '', (x.status==='INSTALLED' ? reads : ''), gasCell(x), travel
     ];
     cells.forEach((cval, ci) => {
-      doc.rect(colX[ci], y, colW[ci], BROW_H);
-      const center = ci===0 || ci===6 || ci===7;
-      put(colX[ci], y, colW[ci], BROW_H, cval, { size:8.5, align: center?'center':undefined });
+      doc.rect(bodyX[ci], y, bodyW[ci], BROW_H);
+      const center = ci===0 || ci>=6;
+      put(bodyX[ci], y, bodyW[ci], BROW_H, cval, { size:8.5, align: center?'center':undefined });
     });
     y += BROW_H;
   });
@@ -264,11 +276,11 @@ const LAND_DELAY_LABELS = {
   WAREHOUSE:'Ware-\nhouse', TOOLS_MATERIAL:'Tools\nMat.', DISPATCH:'Dis-\npatch',
   TRUCK_ISSUES:'Truck\nIssues', ASSIST:'Assist.', OTHER:'Other', URGENT_EER:'Urgent\nEER'
 };
-// Width proportions: 6 identity columns + 10 delay columns (scaled to the page).
-const LAND_COLW_RAW = [52, 38, 128, 76, 96, 34].concat(LAND_DELAY_COLS.map(() => 33));
+// Width proportions: 7 identity columns + 10 delay columns (scaled to the page).
+const LAND_COLW_RAW = [52, 35, 122, 72, 96, 40, 34].concat(LAND_DELAY_COLS.map(() => 33));
 // Same, when summary.showOldJ === true adds the optional Old J# identity column:
 // House / Address and Meter Read / Notes give up width to make room for it.
-const LAND_OLDJ_COLW_RAW = [52, 38, 96, 76, 70, 80, 34].concat(LAND_DELAY_COLS.map(() => 33));
+const LAND_OLDJ_COLW_RAW = [52, 35, 96, 70, 68, 86, 40, 34].concat(LAND_DELAY_COLS.map(() => 33));
 const LAND_HEAD_H  = 24;   // Name/Date/Sign/Weather strip + DELAYS (MIN) title
 const LAND_THEAD_H = 24;   // column-label row (two-line delay labels)
 const LAND_ROW_H   = 16;
@@ -375,7 +387,7 @@ export function renderLandDailyLog(summary){
   // ── column-label row (repeated on page breaks) ─────────────────────────────
   const HEAD_LABELS = ['WO#','Unit','House / Address','New J#']
     .concat(showOldJ ? ['Old J#'] : [])
-    .concat(['Meter Read / Notes','C /\nUTI'])
+    .concat(['Meter Read / Notes','Gas /\nPropane','C /\nUTI'])
     .concat(LAND_DELAY_COLS.map(c => LAND_DELAY_LABELS[c]));
   const drawTableHead = (yy) => {
     HEAD_LABELS.forEach((t, i) => {
@@ -425,11 +437,11 @@ export function renderLandDailyLog(summary){
       x.workOrderId || '', x.unit || '', x.address || '',
       x.status==='INSTALLED' ? (x.newJNumber || '') : '',
       ...(showOldJ ? [x.oldJNumber || ''] : []),
-      readNotes, x.status==='UTI' ? 'UTI' : 'C'
+      readNotes, gasCell(x), x.status==='UTI' ? 'UTI' : 'C'
     ].concat(LAND_DELAY_COLS.map(c => delays[c] ? String(delays[c]) : ''));
     cells.forEach((cval, ci) => {
       doc.rect(colX[ci], y, colW[ci], LAND_ROW_H);
-      const center = ci===1 || ci>=DELAY0-1;   // Unit, C / UTI and every delay column
+      const center = ci===1 || ci>=DELAY0-2;   // Unit, Gas/Propane, C / UTI and every delay column
       put(colX[ci], y, colW[ci], LAND_ROW_H, cval, { size:8.5, align: center?'center':undefined, pad:2 });
     });
     y += LAND_ROW_H;

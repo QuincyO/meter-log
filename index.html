@@ -62,33 +62,34 @@
 
   <h1>Log a stop</h1>
   <div class="seg" role="group" aria-label="Status">
-    <button id="btnInstall" class="on-install">INSTALLED</button>
-    <button id="btnUti">UTI</button>
-    <button id="btnOther" class="seg-wide">OTHER</button>
+    <button id="btnInstall" class="on-install" aria-pressed="true">Installed</button>
+    <button id="btnUti" aria-pressed="false">UTI</button>
+    <button id="btnOther" aria-pressed="false">Other</button>
   </div>
 
   <label for="wo">Work order #</label>
   <div class="scanrow">
     <input id="wo" class="mono" inputmode="numeric">
-    <button class="scanbtn" id="requestedMeter" type="button">Requested?</button>
+    <button class="scanbtn" id="requestedMeter" type="button" aria-pressed="false">Requested?</button>
   </div>
 
   <!-- Address block sits right under the WO# so the installer can kick off the
        GPS/address fetch first, then fill the rest while the fix settles. Shared
        across INSTALLED / UTI / OTHER. -->
-  <label for="addr">Address / landmark <span style="font-weight:500">(tap Refresh to fill from GPS · editable)</span></label>
+  <label for="addr">Address / landmark</label>
   <div class="addrrow">
     <input id="unit" class="mono" placeholder="Unit" aria-label="Unit">
-    <input id="addr">
+    <input id="addr" placeholder="Type or refresh GPS">
   </div>
   <div class="locrow">
-    <div class="loc" id="locText">Location: not captured yet</div>
-    <button class="locbtn" id="refreshLoc" type="button">↻ Refresh</button>
+    <div class="loc" id="locText" role="status">GPS not captured</div>
+    <button class="locbtn" id="refreshLoc" type="button">↻ Refresh GPS</button>
   </div>
-  <button class="ghost" id="noGpsToggle" type="button" style="width:100%;margin-top:10px">No GPS here? Log without coordinates</button>
+  <button class="ghost" id="noGpsToggle" type="button" aria-pressed="false" style="width:100%;margin-top:10px">Log without GPS</button>
 
   <!-- INSTALLED fields -->
-  <div id="installFields">
+  <div id="installFields" class="meter-section">
+    <h2>Meter details</h2>
     <label for="installOldJ">Old J#</label>
     <input id="installOldJ" class="mono" autocapitalize="characters">
 
@@ -96,14 +97,16 @@
       <label for="read" id="readLabel">Meter read</label>
       <input id="read" class="mono" inputmode="numeric">
 
-      <button class="ghost" id="solarToggle" type="button" style="width:100%;margin-top:12px">Solar meter — add a second read</button>
       <div id="receivedWrap" class="hide">
         <label for="readRecv">Received read</label>
         <input id="readRecv" class="mono" inputmode="numeric">
       </div>
     </div>
 
-    <button class="ghost" id="noReadToggle" type="button" style="width:100%;margin-top:12px">Meter unreadable? Save old J# instead</button>
+    <div class="read-actions">
+      <button class="ghost" id="solarToggle" type="button" aria-pressed="false">Solar meter</button>
+      <button class="ghost" id="noReadToggle" type="button" aria-pressed="false">Unreadable</button>
+    </div>
     <div id="noReadFields" class="hide">
       <label for="nrReason">Why no read?</label>
       <select id="nrReason" class="mono">
@@ -121,7 +124,8 @@
   </div>
 
   <!-- UTI fields -->
-  <div id="utiFields" class="hide">
+  <div id="utiFields" class="meter-section hide">
+    <h2>Unable to install</h2>
     <label for="utiReason">Reason</label>
     <!-- Options populated from the shared UTI_REASONS list in js/pages/capture.js -->
     <select id="utiReason" class="mono"></select>
@@ -141,7 +145,7 @@
   </div>
 
   <label for="stopNotes">Notes <span style="font-weight:500">(optional)</span></label>
-  <textarea id="stopNotes" placeholder="Anything worth noting on this stop…"></textarea>
+  <textarea id="stopNotes" rows="1" placeholder="Add a note…"></textarea>
 
   <!-- Plan mode: the planned address and the GPS one disagree — user picks.
        Sits just above Log stop so it surfaces last, once the GPS address has
@@ -609,9 +613,7 @@
   <div class="sheet hide" id="eodSheet">
     <div class="card">
       <h2>End of day</h2>
-      <p>Review today’s stops, fix anything that’s off, add a note, then finalize.</p>
       <div class="eod-tally" id="eodTally">Loading…</div>
-      <div id="eodList"></div>
       <div class="row2" style="margin-top:4px">
         <div>
           <label for="eodDeparture" id="lblDeparture">Departure time <span style="font-weight:500">(left dock)</span></label>
@@ -622,6 +624,7 @@
           <input id="eodReturned" type="time">
         </div>
       </div>
+      <div id="eodList"></div>
       <div id="eodIdle"></div>
       <label for="eodNotes">Notes <span style="font-weight:500">(optional)</span></label>
       <textarea id="eodNotes" placeholder="Anything else to add to today’s log…"></textarea>
@@ -629,10 +632,12 @@
         <input type="checkbox" id="eodIncludeDelays" checked style="width:auto;margin:0">
         Include delays &amp; travel time on PDF
       </label>
-      <button class="primary" id="finishDay" style="margin-top:16px">Finish day</button>
-      <!-- The tally is copied automatically whenever a log is generated; this is the
-           on-demand path (and the reliable one — an implicit copy can be refused). -->
-      <button class="ghost" id="copyTally" style="width:100%;margin-top:8px">📋 Copy tally</button>
+      <div class="close-day-actions">
+        <button class="primary" id="finishDay" style="margin-top:16px">Finish day</button>
+        <!-- The tally is copied automatically whenever a log is generated; this is the
+             on-demand path (and the reliable one — an implicit copy can be refused). -->
+        <button class="ghost" id="copyTally" style="width:100%;margin-top:8px">📋 Copy tally</button>
+      </div>
     </div>
   </div>
 
@@ -640,7 +645,7 @@
   <div class="sheet hide" id="todaySheet">
     <div class="card">
       <h2>Today’s orders</h2>
-      <p>A quick look at what’s logged today. Tap a row to view or fix it.</p>
+      <p>Tap an order to check or edit it.</p>
       <div class="eod-tally" id="todayTally">Loading…</div>
       <div id="todayTable"></div>
       <div id="todayEdit"></div>

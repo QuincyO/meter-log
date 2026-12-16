@@ -6,6 +6,8 @@ import { $, esc, attr, toast } from '../dom.js';
 import { apiGet, apiPost } from '../api.js';
 import { clockOf, hhmmMin, ordinal, parseLocalMs } from '../time.js';
 import { buildLocalSummary } from '../compute/summary.js';
+// New card helpers are optional when the cached dom.js predates gas capture.
+import * as stopUI from '../dom.js';
 import { downloadDailyLog } from '../dailylog.js';
 import { UTI_REASONS, utiReasonOptionsHTML } from '../utiReasons.js';
 import { requireAdmin } from '../admin-auth.js';
@@ -332,7 +334,8 @@ function summaryHTML(s, pos){
        + `<b class="${statusTagClass(s.status)}">${esc(s.status)||'—'}</b>`
        + `${s.newJNumber?(' · '+esc(s.newJNumber)):''}`
        + `${(s.meterRead||s.meterRead===0)?(' · read '+esc(s.meterRead)):''}`
-       + `${(s.meterReadReceived||s.meterReadReceived===0)?(' / '+esc(s.meterReadReceived)):''}</span>`;
+       + `${(s.meterReadReceived||s.meterReadReceived===0)?(' / '+esc(s.meterReadReceived)):''}</span>`
+       + (stopUI.gasSummary?.(s) || '');
 }
 
 function stopCard(s, pos){
@@ -385,6 +388,7 @@ function stopCard(s, pos){
 
   // A UTI never installs a new meter, so switching to UTI drops the New J#.
   const statusSel = card.querySelector('[data-f="status"]');
+  const gasEdit = stopUI.bindGasEditor?.(statusSel, s);
   const newJInput = card.querySelector('[data-f="newJ"]');
   statusSel.onchange = () => { if(statusSel.value === 'UTI') newJInput.value = ''; };
 
@@ -401,6 +405,7 @@ function stopCard(s, pos){
   card.querySelector('[data-act="save"]').onclick = async () => {
     const g = f => card.querySelector(`[data-f="${f}"]`).value.trim();
     const statusVal = g('status');
+    if(gasEdit && !gasEdit.reportValidity()) return;
     // "Other" stores as "Other: <text>", matching the capture form's convention.
     const reasonPick = g('utiReason');
     const utiReason = reasonPick === 'Other' ? ('Other: ' + g('utiOther')) : reasonPick;
@@ -408,6 +413,7 @@ function stopCard(s, pos){
       action:'updateStop', id:s.id, date:state.date,
       arrivalTime: g('arr'),
       workOrderId:g('wo'), unit:g('unit'), address:g('addr'),
+      ...(gasEdit && gasEdit.value !== (s.gasProximity || '') ? {gasProximity:gasEdit.value} : {}),
       // A UTI can't carry a New J# — enforce it even if the field wasn't cleared.
       status:statusVal, newJNumber: statusVal==='UTI' ? '' : g('newJ'), oldJNumber:g('oldJ'),
       meterRead: g('read')===''? null : Number(g('read')),

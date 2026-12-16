@@ -114,18 +114,32 @@ function gapNoteTimes(note) {
   return String(note == null ? '' : note).match(/gap\s+(\d{1,2}:\d{2}).+?(\d{1,2}:\d{2})/);
 }
 
-const STOPS_HEADERS = [
+const ORIGINAL_STOP_COLUMNS = [
   'id','timestamp','installer','workOrderId','unit','address','lat','lng',
   'newJNumber','oldJNumber','meterRead','status','utiReason','notes','noReadReason','meterReadReceived',
   'requestedMeter',
-  // 'boat' | 'land' — which side of the operation logged the stop. Appended last
-  // so older sheets migrate cleanly (ensureTab fills the header); blank = boat.
+  // 'boat' | 'land' — blank = boat. Last column shared before archive metadata.
   'workType'
 ];
-// Removed stops, moved here (never hard-deleted) by archiveStop and moved back
-// by restoreStop. Same columns as Stops plus the removal metadata, so a row can
-// be inspected — or restored — without losing anything.
-const STOPS_ARCHIVE_HEADERS = STOPS_HEADERS.concat(['removedAt', 'removedBy', 'reason']);
+// Both tabs are append-only. The archive's removal metadata predates gasProximity.
+const STOP_EXTRA_COLUMNS = ['gasProximity'];
+const STOPS_HEADERS = ORIGINAL_STOP_COLUMNS.concat(STOP_EXTRA_COLUMNS);
+const STOPS_ARCHIVE_HEADERS = ORIGINAL_STOP_COLUMNS.concat(['removedAt','removedBy','reason'], STOP_EXTRA_COLUMNS);
+
+function stopSheet(name) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const headers = name === 'Stops' ? STOPS_HEADERS : STOPS_ARCHIVE_HEADERS;
+  const sheet = ss.getSheetByName(name);
+  // First write upgrades the old tab under doPost's lock.
+  return sheet && sheet.getLastColumn() >= headers.length ? sheet : ensureTab(ss, name, headers);
+}
+
+function stopGas(status, answer) {
+  if (status !== 'INSTALLED' && status !== 'UTI') return '';
+  if (answer === 'Y' || answer === 'N') return answer;
+  return status === 'UTI' && answer === 'UNVERIFIED' ? answer : '';
+}
+
 const DOWNTIME_HEADERS = [
   'id','timestamp','installer','category','minutes','workOrderId','note',
   'workType'   // 'boat' | 'land' (appended last; blank = boat)
@@ -698,7 +712,7 @@ function doGet(e) {
 
 // ── Actions ────────────────────────────────────────────────────────────────
 function addStop(b) {
-  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Stops');
+  const sh = stopSheet('Stops');
   const id = b.id || newId();
   // Idempotency: if the client sent an id we already appended, this is a retry of
   // a write that actually succeeded (the client just never saw the response). Ack
@@ -719,7 +733,7 @@ function addStop(b) {
     b.status || '', b.utiReason || '', b.notes || '', b.noReadReason || '',
     numOrBlank(b.meterReadReceived),
     b.requestedMeter ? 'Y' : '',   // "Requested meter?" flag → end-of-day dispatch deduction
-    normWorkType(b.workType)
+    normWorkType(b.workType), stopGas(b.status, b.gasProximity)
   ];
 
   // Duplicate detection — WARN ONLY. Nothing below may return before the append:
@@ -989,7 +1003,7 @@ function dispatchRequest(b) {
  *  Travel (min) column. */
 function updateStop(b) {
   if (!b.id) return { ok: false, error: 'id required' };
-  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Stops');
+  const sh = stopSheet('Stops');
   const data = sh.getDataRange().getValues();
   const headers = data[0];
   const idCol = headers.indexOf('id');
@@ -1000,6 +1014,9 @@ function updateStop(b) {
       headers.forEach((h, j) => row[h] = data[i][j]);
 
       STOP_EDITABLE.forEach(k => { if (k in b) row[k] = b[k] == null ? '' : b[k]; });
+      if ('gasProximity' in b || 'status' in b) {
+        row.gasProximity = stopGas(row.status, 'gasProximity' in b ? b.gasProximity : row.gasProximity);
+      }
       if ('meterRead' in b) row.meterRead = numOrBlank(b.meterRead);
       if ('meterReadReceived' in b) row.meterReadReceived = numOrBlank(b.meterReadReceived);
       if ('lat' in b)       row.lat       = numOrBlank(b.lat);
@@ -1039,9 +1056,7 @@ function archiveStop(b) {
   if (!b.id) return { ok: false, error: 'id required' };
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sh = ss.getSheetByName('Stops');
-  const arch = ss.getSheetByName('StopsArchive');
-  if (!arch) return { ok: false, error: 'StopsArchive tab missing — run setupSheets()' };
-
+  const arch = stopSheet('StopsArchive');
   const data = sh.getDataRange().getValues();
   const headers = data[0];
   const idCol = headers.indexOf('id');
@@ -1051,8 +1066,8 @@ function archiveStop(b) {
       headers.forEach((h, j) => row[h] = data[i][j]);
       // Archive first (skip if a crashed prior attempt already appended it).
       if (!idExists(arch, b.id)) {
-        arch.appendRow(STOPS_HEADERS.map(h => (h in row) ? row[h] : '')
-          .concat([now(), b.removedBy || '', b.reason || '']));
+        Object.assign(row, { removedAt:now(), removedBy:b.removedBy || '', reason:b.reason || '' });
+        arch.appendRow(STOPS_ARCHIVE_HEADERS.map(h => (h in row) ? row[h] : ''));
       }
       bustRows('StopsArchive');
       sh.deleteRow(i + 1);          // i is 0=header, so sheet row = i+1
@@ -1084,7 +1099,7 @@ function archiveStop(b) {
 function restoreStop(b) {
   if (!b.id) return { ok: false, error: 'id required' };
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sh = ss.getSheetByName('Stops');
+  const sh = stopSheet('Stops');
   const arch = ss.getSheetByName('StopsArchive');
   if (!arch) return { ok: false, error: 'StopsArchive tab missing — run setupSheets()' };
 

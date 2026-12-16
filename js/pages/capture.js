@@ -20,6 +20,8 @@ import { resolveAddress, cacheAddress, backfillAddresses } from '../geocode.js';
 import { computeGapsLocal } from '../compute/gaps.js';
 import { PRINTABLE, countDay, tallyText, tallyBlock } from '../compute/tally.js';
 import { buildLocalSummary } from '../compute/summary.js';
+// New card helpers are optional when the cached dom.js predates gas capture.
+import * as stopUI from '../dom.js';
 import { downloadDailyLog } from '../dailylog.js';
 import { initWorklist, openWorklist, openTuning, markWorklistDone, resetWorklistOrder, planAdvance, syncWorklist, planActive, exitPlan, paintOptimizeGate, todayAppointmentCount } from '../worklist.js';
 import {
@@ -214,14 +216,49 @@ paintModeSeg();
 
 // ── status toggle ────────────────────────────────────────────────────────
 let status = 'INSTALLED';
+// Build the whole question here so a phone running the previous index.html
+// still has a working control. A cached older script cannot show a fake input.
+const gasQuestion = document.createElement('fieldset');
+gasQuestion.className = 'gas-question';
+gasQuestion.innerHTML = `
+  <legend>Is the meter near gas or propane?</legend>
+  <div class="gas-options">
+    <label><input type="radio" name="gasProximity" value="Y" required>Yes</label>
+    <label><input type="radio" name="gasProximity" value="N">No</label>
+    <label class="hide"><input type="radio" name="gasProximity" value="UNVERIFIED" disabled>Unable to verify</label>
+  </div>
+  <div class="gas-error hide" role="alert">Choose an answer before logging this stop.</div>`;
+const gasUnverified = gasQuestion.querySelector('[value="UNVERIFIED"]');
+const gasError = gasQuestion.querySelector('.gas-error');
+const notesLabel = document.querySelector('label[for="stopNotes"]') || $('stopNotes');
+notesLabel.before(gasQuestion);
+function clearGasError(){
+  gasQuestion.removeAttribute('aria-invalid');
+  gasError.classList.add('hide');
+}
+function resetGas(){
+  for(const radio of gasQuestion.querySelectorAll('input')) radio.checked = false;
+  clearGasError();
+}
+gasQuestion.onchange = clearGasError;
+resetGas();
+$('wo').addEventListener('input', resetGas);
 $('btnInstall').onclick = () => setStatus('INSTALLED');
 $('btnUti').onclick     = () => setStatus('UTI');
 $('btnOther').onclick   = () => setStatus('OTHER');
 function setStatus(s){
+  if(s!==status) resetGas();
   status = s;
+  gasQuestion.classList.toggle('hide', s==='OTHER');
+  gasQuestion.disabled = s==='OTHER';
+  gasUnverified.disabled = s!=='UTI';
+  gasUnverified.parentElement.classList.toggle('hide', s!=='UTI');
+  $('btnInstall').setAttribute('aria-pressed', String(s==='INSTALLED'));
+  $('btnUti').setAttribute('aria-pressed', String(s==='UTI'));
+  $('btnOther').setAttribute('aria-pressed', String(s==='OTHER'));
   $('btnInstall').className = s==='INSTALLED' ? 'on-install' : '';
   $('btnUti').className     = s==='UTI'       ? 'on-uti'     : '';
-  // OTHER keeps its full-width modifier whether or not it's selected.
+  // Retain seg-wide for phones that still have the old two-column CSS.
   $('btnOther').className   = 'seg-wide' + (s==='OTHER' ? ' on-other' : '');
   $('installFields').classList.toggle('hide', s!=='INSTALLED');
   $('utiFields').classList.toggle('hide', s!=='UTI');
@@ -245,9 +282,9 @@ $('noReadToggle').onclick = () => setNoRead(!noRead);
 function setNoRead(on){
   noRead = on;
   $('noReadToggle').classList.toggle('toggle-on', on);
-  $('noReadToggle').textContent = on
-    ? 'Meter unreadable ✓ — read skipped, old J# saved'
-    : 'Meter unreadable? Save old J# instead';
+  $('noReadToggle').setAttribute('aria-pressed',String(on));
+  $('noReadToggle').textContent = on ? 'Unreadable ✓ · use old J#' : 'Unreadable';
+  $('solarToggle').classList.toggle('hide', on);
   $('readWrap').classList.toggle('hide', on);
   $('noReadFields').classList.toggle('hide', !on);
   if(on) $('read').value='';
@@ -264,6 +301,7 @@ $('requestedMeter').onclick = () => setRequested(!requested);
 function setRequested(on){
   requested = on;
   $('requestedMeter').classList.toggle('toggle-on', on);
+  $('requestedMeter').setAttribute('aria-pressed',String(on));
   $('requestedMeter').textContent = on ? 'Requested ✓' : 'Requested?';
 }
 
@@ -273,7 +311,8 @@ $('solarToggle').onclick = () => setSolar(!solar);
 function setSolar(on){
   solar = on;
   $('solarToggle').classList.toggle('toggle-on', on);
-  $('solarToggle').textContent = on ? 'Solar ✓ — delivered + received' : 'Solar meter — add a second read';
+  $('solarToggle').setAttribute('aria-pressed',String(on));
+  $('solarToggle').textContent = on ? 'Solar meter ✓' : 'Solar meter';
   $('readLabel').textContent = on ? 'Delivered read' : 'Meter read';
   $('receivedWrap').classList.toggle('hide', !on);
   if(!on) $('readRecv').value='';
@@ -292,10 +331,9 @@ $('noGpsToggle').onclick = () => setNoGps(!noGps);
 function setNoGps(on){
   noGps = on;
   $('noGpsToggle').classList.toggle('toggle-on', on);
-  $('noGpsToggle').textContent = on
-    ? 'No GPS ✓ — will log without coordinates'
-    : 'No GPS here? Log without coordinates';
-  if(on && coords.lat==null) $('locText').textContent = 'Location: logging without GPS';
+  $('noGpsToggle').setAttribute('aria-pressed',String(on));
+  $('noGpsToggle').textContent = on ? '✓ Logging without GPS' : 'Log without GPS';
+  if(coords.lat==null) $('locText').textContent = on ? 'GPS skipped' : 'GPS not captured';
 }
 
 // Stream GPS fixes and stop as soon as the position is confidently tight —
@@ -358,12 +396,15 @@ async function getLocation(force){
         : 'Location: sampling…';
     }});
     coords = { lat:c.lat, lng:c.lng };
+    setNoGps(false);
+    $('noGpsToggle').classList.add('hide');
+    $('locText').classList.add('gps-ready');
     $('locText').textContent = `Location: ${coords.lat}, ${coords.lng} (±${c.accuracy} m)`;
     // Force (Refresh tap) overwrites the field; the auto call fills only when
     // empty — and, plan-filled, compares the GPS address against the plan.
     await fetchAddress(coords.lat, coords.lng, !!force);
   } catch {
-    $('locText').textContent = 'Location: unavailable (saved without coords)';
+    $('locText').textContent = coords.lat==null ? 'GPS unavailable' : 'Refresh failed · keeping previous GPS fix';
   } finally {
     if(btn) btn.disabled = false;
   }
@@ -460,6 +501,8 @@ for(const id of ['newJ','installOldJ','oldJ','otherOldJ']){
 }
 
 function fillCapture(item){
+  const changedOrder = item && (item.id!==lastPlanFill?.id || $('wo').value!==String(item.workOrderId||''));
+  if(changedOrder || (!item && lastPlanFill)) resetGas();
   if(!item){
     // Plan turned off / list emptied: clear only the fields the plan filled
     // that the installer hasn't since changed.
@@ -618,8 +661,16 @@ $('logStop').onclick = () => {
   // GPS is required on every log — capture the fix at the stop (↻ Refresh) so no
   // row lands without coordinates. The "No GPS" override lets the installer log
   // without a fix when there's no signal (blank coords stored).
-  if(!noGps && (coords.lat==null || coords.lng==null)){ toast('GPS location is required — tap ↻ Refresh, or use “No GPS here?”'); return; }
+  if(!noGps && (coords.lat==null || coords.lng==null)){ toast('Tap Refresh GPS or choose Log without GPS'); return; }
   if(addrConflictPending){ toast('Choose which address is right first'); return; }
+  const gas = gasQuestion.querySelector('input:checked:enabled');
+  if(status!=='OTHER' && !gas){
+    gasQuestion.setAttribute('aria-invalid','true');
+    gasError.classList.remove('hide');
+    gasQuestion.querySelector('input').focus({preventScroll:true});
+    gasQuestion.scrollIntoView({block:'center'});
+    return;
+  }
 
   const num = v => v.trim()==='' ? null : Number(v.trim());
   // OTHER is one button: an Old J# means we saw a meter (VISITED); blank means we
@@ -632,6 +683,7 @@ $('logStop').onclick = () => {
     workOrderId:$('wo').value.trim(), unit:$('unit').value.trim(),
     address:$('addr').value.trim(), lat:coords.lat, lng:coords.lng, status:outStatus,
     notes:$('stopNotes').value.trim(),
+    ...(gas ? {gasProximity:gas.value} : {}),
     requestedMeter: (status==='INSTALLED'||status==='UTI') && requested
   };
   if(status==='INSTALLED' && noRead){
@@ -726,13 +778,16 @@ $('logStop').onclick = () => {
   // Clearing the fields programmatically fires no `input` event, so drop the
   // "log anyway" ack by hand — it must never carry to the next order.
   jAckedSigs = [];
+  resetGas();
   $('utiReason').value=''; $('utiOther').classList.add('hide'); $('utiOtherLabel').classList.add('hide');
   setNoRead(false); setSolar(false); setRequested(false); setNoGps(false);
   // Manual GPS: don't auto-fetch for the next order. Clear the last fix so it
   // can't be silently attached to the next stop — the installer taps ↻ Refresh
   // once they're at the next location.
   coords = { lat:null, lng:null };
-  $('locText').textContent = 'Location: not captured yet — tap ↻ Refresh at the stop';
+  $('noGpsToggle').classList.remove('hide');
+  $('locText').classList.remove('gps-ready');
+  $('locText').textContent = 'GPS not captured';
 };
 
 // ── mark spot done (GPS only) ───────────────────────────────────────────
@@ -816,7 +871,8 @@ function summaryHTML(s, pos){
        + `<b class="${statusTagClass(s.status)}">${esc(s.status)||'—'}</b>`
        + `${s.newJNumber?(' · '+esc(s.newJNumber)):''}`
        + `${(s.meterRead||s.meterRead===0)?(' · read '+esc(s.meterRead)):''}`
-       + `${(s.meterReadReceived||s.meterReadReceived===0)?(' / '+esc(s.meterReadReceived)):''}</span>`;
+       + `${(s.meterReadReceived||s.meterReadReceived===0)?(' / '+esc(s.meterReadReceived)):''}</span>`
+       + (stopUI.gasSummary?.(s) || '');
 }
 function makeStopCard(s, onSaved, opts){
   const pos = opts && opts.pos;
@@ -884,6 +940,7 @@ function makeStopCard(s, onSaved, opts){
 
   // A UTI never installs a new meter, so switching to UTI drops the New J#.
   const statusSel = card.querySelector('[data-f="status"]');
+  const gasEdit = stopUI.bindGasEditor?.(statusSel, s);
   const newJInput = card.querySelector('[data-f="newJ"]');
   statusSel.onchange = () => { if(statusSel.value === 'UTI') newJInput.value = ''; };
 
@@ -905,12 +962,14 @@ function makeStopCard(s, onSaved, opts){
     // and both carry the same client id, so the edit applies to the right row.
     const g = f => card.querySelector(`[data-f="${f}"]`).value.trim();
     const statusVal = g('status');
+    if(gasEdit && !gasEdit.reportValidity()) return;
     // "Other" stores as "Other: <text>", matching the main capture form.
     const reasonPick = g('utiReason');
     const utiReason = reasonPick === 'Other' ? ('Other: ' + g('utiOther')) : reasonPick;
     const payload = {
       token:c.token, action:'updateStop', id:s.id,
       workOrderId:g('wo'), unit:g('unit'), address:g('addr'),
+      ...(gasEdit && gasEdit.value !== (s.gasProximity || '') ? {gasProximity:gasEdit.value} : {}),
       // A UTI can't carry a New J# — enforce it even if the field wasn't cleared.
       status:statusVal, newJNumber: statusVal==='UTI' ? '' : g('newJ'), oldJNumber:g('oldJ'),
       meterRead: g('read')===''? null : Number(g('read')),
@@ -923,6 +982,10 @@ function makeStopCard(s, onSaved, opts){
     editBlock.classList.add('hide'); toggleBtn.textContent = 'Edit';
     // Route through the offline queue so edits survive with no signal
     enqueue(payload);
+    if(opts?.travel && 'gasProximity' in payload){
+      eodGasEdits[s.id] = payload.gasProximity;
+      schedulePersistEod();
+    }
     toast(navigator.onLine ? 'Saving…' : 'Saved — will sync when online');
     if(typeof onSaved === 'function') onSaved();
   };
@@ -1079,6 +1142,7 @@ $('endDay').onclick = async () => {
   await flushTravelSave();
   $('eodIdle').innerHTML=''; eodGaps=[]; eodTouched=false;
   eodNoteEdits = {};
+  eodGasEdits = {};
   eodDayNoteEdits = {};
   // Fresh review → drop any prior day's prefetched high-fidelity summary.
   eodServerSummary = null; eodSummaryJob = null;
@@ -1111,6 +1175,7 @@ function touchEod(){ eodTouched = true; }
 // not a read of eodData.stops: a late `day` response swaps those objects for the
 // server's copies, which do not have the note yet.
 let eodNoteEdits = {};
+let eodGasEdits = {};
 
 // ── the two no-order notes ──────────────────────────────────────────────────
 // One note on "Before first order" and one on "After last order", kept on the day's
@@ -1394,9 +1459,9 @@ function withEdgeGaps(gaps, rows, stash, land){
 // section, and with no travel to net against, so it shows its total alone.
 function makeEdgeCard(g, title){
   const card = document.createElement('div');
-  card.className = 'stopcard';
+  card.className = 'stopcard edge-card';
   card.innerHTML = `<div class="sc-head"><div class="sc-sum"><strong>${title}</strong>`
-    + ' <span class="sc-meta">· downtime on no work order</span></div></div>';
+    + ' <span class="sc-meta">Downtime without a work order</span></div></div>';
   const key = edgeOf(g) === 'before' ? 'beforeNote' : 'afterNote';
   const ta = document.createElement('textarea');
   ta.value = eodDayNotes[key] || '';
@@ -1532,7 +1597,7 @@ function eodStateKey(){
        // …and the notes saved from the cards this open. The summary's stops come off
        // the Sheet as they stood at prefetch time, so without this a note typed
        // afterwards still "matched" and the PDF printed without it.
-       + '|' + JSON.stringify(eodNoteEdits);
+       + '|' + JSON.stringify(eodNoteEdits) + '|' + JSON.stringify(eodGasEdits);
 }
 
 // A saveTravel POSTed directly (not queued) never reaches reconcileCache, so tell
@@ -1578,10 +1643,19 @@ function prefetchEodSummary(){
   return job.promise;
 }
 
-// Build the daily-log summary from the phone's cached day (stops + downtime +
-// bookends + boatMeta) — the offline source the PDF renderer draws from. Online
-// we prefer the spine's higher-fidelity summary (merged-boat travel); this is the
-// no-signal fallback.
+// Finish can use a preview prepared before Edit, while a draft can reach
+// the server before a queued add. Include today's unsent rows in either case.
+async function prepareLogStops(summary, edits = {}){
+  const c = cfg();
+  const cached = await idb.get('dayCache', `${c.name}|${localDate()}`);
+  summary.stops = mergePending(summary.stops, cached?.stops, cached?.removedIds);
+  daycacheMod.overlayGas?.(summary.stops, await idb.all('queue'));
+  for(const s of summary.stops){
+    if(Object.hasOwn(edits, s.id)) s.gasProximity = edits[s.id];
+  }
+}
+
+// Offline fallback for the server summary with merged-boat travel.
 async function buildSummaryFromCache(includeDelays, weather){
   const c = cfg();
   const key = `${c.name}|${localDate()}`;
@@ -1679,6 +1753,7 @@ async function loadDay(mode){
     // merge, so locally-pending stops/downtime survive the server pull.
     const local = await idb.get('dayCache', key);
     const stops    = mergePending(d.stops,    local && local.stops, local && local.removedIds);
+    daycacheMod.overlayGas?.(stops, await idb.all('queue'));
     const downtime = mergePending(d.downtime, local && local.downtime);
     const pendingTravel = local && local.eodTravel;   // offline review not yet synced
     await idb.put('dayCache', {
@@ -1884,6 +1959,7 @@ $('finishDay').onclick = async (e) => {
     try{ await withActivity('Generating PDF…', async () => {
       const summary = await buildSummaryFromCache($('eodIncludeDelays').checked, '');
       summary.showOldJ = oldJ;
+      await prepareLogStops(summary, eodGasEdits);
       await downloadDailyLog(summary);
     }); }catch{}
     closeSheets();
@@ -1916,6 +1992,7 @@ $('finishDay').onclick = async (e) => {
       // the PDF's Notes block prints it. See dailylog.js collectNotes.
       summary.notes = $('eodNotes').value.trim();
       // …and the same for a no-order note saved after the prefetch, or not sent yet.
+      await prepareLogStops(summary, eodGasEdits);
       Object.assign(summary, await pendingDayNotes(), eodDayNoteEdits);
       await downloadDailyLog(summary);
       return server;
@@ -2016,6 +2093,7 @@ $('genLog').onclick = async (e) => {
         } catch {}
       }
       if(!summary) summary = await buildSummaryFromCache($('eodIncludeDelays').checked, '');
+      if(summary) await prepareLogStops(summary);
       if(summary && (summary.stops||[]).some(s => s.status==='INSTALLED' || s.status==='UTI')){
         summary.showOldJ = oldJ;   // the hold popup's answer, set before the notes overlay
         // previewDailyLog doesn't carry the typed note — overlay it before render.
@@ -2130,6 +2208,7 @@ $('openToday').onclick = async () => {
   // stashed and queued first, so the drain below sends it and the load reads it.
   await flushTravelSave();
   await flush();
+  $('todayTable').classList.remove('hide');
   $('todayTally').textContent = 'Loading…'; $('todayTable').innerHTML=''; $('todayEdit').innerHTML='';
   todayTouched = false; todayDtEdited = false; todayCardRedraw = null;
   openSheet('todaySheet');
@@ -2156,9 +2235,9 @@ function readCell(s){
   if(s.status==='VISITED') return `<span class="tag-visit">Visited</span>`;
   if(s.status==='UNACCOUNTED') return `<span class="tag-unacc">Unaccounted</span>`;
   if(s.meterRead || s.meterRead===0){
-    return esc(s.meterRead) + ((s.meterReadReceived||s.meterReadReceived===0) ? (' / '+esc(s.meterReadReceived)) : '');
+    return 'Read ' + esc(s.meterRead) + ((s.meterReadReceived||s.meterReadReceived===0) ? (' / '+esc(s.meterReadReceived)) : '');
   }
-  return s.noReadReason ? '<span style="color:var(--ink-soft)">no read</span>' : '—';
+  return s.noReadReason ? 'No read · ' + esc(s.noReadReason) : 'Read —';
 }
 
 // Downtime booked against this WO#, summed per category: "20 Tools/Material".
@@ -2197,6 +2276,7 @@ function dtForStop(s, downtime){
 function renderToday(stops, downtime){
   todayDay = { stops, downtime };
   $('todayEdit').innerHTML='';
+  $('todayTable').classList.remove('hide');
   todayCardRedraw = null;
   paintTodayTable();
 }
@@ -2208,28 +2288,40 @@ function paintTodayTable(){
 
   if(!editable.length){ $('todayTable').innerHTML = '<p class="muted">Nothing logged today yet.</p>'; return; }
 
-  let html = '<div class="tblwrap"><table class="tbl"><thead><tr>'
-           + '<th>WO#</th><th>Address</th><th>New J#</th><th>Meter read</th><th>Downtime (min)</th>'
-           + '</tr></thead><tbody>';
-  editable.forEach((s, i) => {
-    html += `<tr data-i="${i}">`
-          + `<td class="mono nowrap">${esc(s.workOrderId)||'—'}</td>`
-          + `<td>${esc(locLabel(s))||'—'}</td>`
-          + `<td class="mono nowrap">${esc(s.newJNumber)||'—'}</td>`
-          + `<td>${readCell(s)}</td>`
-          + `<td data-dt>${esc(dtForStop(s, downtime)) || '—'}</td>`
-          + `</tr>`;
-  });
-  html += '</tbody></table></div>';
+  const html = editable.map((s,i) => `
+    <button type="button" class="today-order" data-i="${i}">
+      <span class="order-head"><strong>WO ${esc(s.workOrderId)||'—'}</strong>
+        <span class="${statusTagClass(s.status)}">${esc(s.status)}</span>
+        <time>${esc(clockOf(s.timestamp))}</time></span>
+      <span class="order-location">${esc(locLabel(s))||'No address'}</span>
+      <span class="sc-meta">${s.newJNumber ? esc(s.newJNumber)+' · ' : ''}${readCell(s)}</span>
+      ${stopUI.gasSummary?.(s) || ''}
+      <span class="sc-meta">Downtime (min) · <b data-dt>${esc(dtForStop(s,downtime))||'—'}</b></span>
+    </button>`).join('');
   $('todayTable').innerHTML = html;
 
-  $('todayTable').querySelectorAll('tr[data-i]').forEach(tr => {
+  $('todayTable').querySelectorAll('button[data-i]').forEach(tr => {
     tr.onclick = () => {
       const s = editable[+tr.dataset.i];
       const box = $('todayEdit'); box.innerHTML='';
+      const table = $('todayTable');
+      const returnToOrder = (saved = false) => {
+        // A late server refresh may have replaced the list while the editor
+        // was open. Return to the same stop by id, not its former row number.
+        const current = todayDay.stops.find(row => row.id===s.id);
+        if(saved && current && current!==s) Object.assign(current,s);
+        renderToday(todayDay.stops,todayDay.downtime);
+        const i = todayDay.stops.filter(row=>PRINTABLE[row.status]).indexOf(current);
+        table.querySelector(`[data-i="${i}"]`)?.focus();
+      };
+      const back = document.createElement('button');
+      back.type = 'button'; back.className = 'mini'; back.textContent = '‹ All orders';
+      back.onclick = () => returnToOrder();
+      box.appendChild(back);
+      table.classList.add('hide');
       // From here on a late `day`/`idle` response must not rebuild this card.
       todayTouched = true;
-      box.appendChild(makeStopCard(s, () => renderToday(todayDay.stops, todayDay.downtime), {
+      box.appendChild(makeStopCard(s, () => returnToOrder(true), {
         quick:'open',
         removable:true,
         resettable:true,
@@ -2244,7 +2336,8 @@ function paintTodayTable(){
         }
       }));
       todayCardRedraw = () => { const q = box.querySelector('.sc-quick'); if(q && q._redrawDt) q._redrawDt(); };
-      box.scrollIntoView({ behavior:'smooth', block:'start' });
+      back.focus({preventScroll:true});
+      box.closest('.card').scrollTop = 0;
     };
   });
 }
@@ -2253,8 +2346,8 @@ function paintTodayTable(){
 // the tally line are re-read from the live gap state (never the card rebuilt).
 function paintTodayDowntime(){
   const editable = (todayDay.stops || []).filter(s => PRINTABLE[s.status]);
-  $('todayTable').querySelectorAll('tr[data-i]').forEach(tr => {
-    const s = editable[+tr.dataset.i], td = tr.querySelector('td[data-dt]');
+  $('todayTable').querySelectorAll('button[data-i]').forEach(tr => {
+    const s = editable[+tr.dataset.i], td = tr.querySelector('[data-dt]');
     if(s && td) td.textContent = dtForStop(s, todayDay.downtime) || '—';
   });
   $('todayTally').textContent = tallyText(countDay(todayDay.stops, liveDowntime(todayDay.downtime)));
@@ -2377,6 +2470,7 @@ function openSheet(id){
     loadSubInfo();
   }
   $(id).classList.remove('hide');
+  if(id==='todaySheet' || id==='eodSheet') $(id).querySelector('.card').scrollTop = 0;
 }
 
 // The home-address hint doubles as pin feedback: it shows the geocoder's
@@ -2582,6 +2676,12 @@ async function refreshAppShell(){
 }
 
 function closeSheets(){ document.querySelectorAll('.sheet').forEach(s=>s.classList.add('hide')); }
+for(const title of document.querySelectorAll('#eodSheet h2,#todaySheet h2')){
+  const close = document.createElement('button');
+  close.type = 'button'; close.className = 'mini'; close.textContent = 'Close';
+  close.onclick = closeSheets;
+  title.appendChild(close);
+}
 // Tap the dimmed area around the card to dismiss — but only when the gesture STARTED
 // there. A `.sheet` is a full-viewport, bottom-anchored backdrop with the card floating
 // on it, so anything that changes the card's height re-aims a tap already in flight at

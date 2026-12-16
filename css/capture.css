@@ -331,19 +331,83 @@
   .wl-route-map-wrap{height:34vh;min-height:210px}
 }
 
-h1{font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-soft);
-   font-weight:700;margin:18px 2px 8px}
-
-/* segmented status — the one bold element */
-.seg{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:6px}
-.seg button{height:64px;border:2px solid var(--line);border-radius:var(--r);background:var(--panel);
-   font-size:17px;font-weight:800;letter-spacing:.01em;cursor:pointer;color:var(--ink-soft);
-   transition:transform .06s ease}
+/* Stop form. Keep the active task prominent, with the alternate paths beside
+   one another so the site question stays within reach on small screens. */
+#captureMain h1{font-size:24px;letter-spacing:-.025em;margin:4px 0 12px}
+#captureMain label{font-size:14px;color:var(--ink);margin-top:12px}
+#captureMain :is(input,select,textarea){min-height:51px;min-width:0}
+#captureMain #stopNotes{height:58px;field-sizing:content;max-height:180px}
+@supports (field-sizing:content){#captureMain #stopNotes{height:auto;min-height:58px}}
+.toast:empty{visibility:hidden}
+#captureMain .meter-section,.gas-question{margin:18px 0 0;border:0;border-top:1px solid var(--line);padding:14px 0 0}
+.meter-section h2{margin:0;font-size:18px;letter-spacing:-.015em}
+.seg,.read-actions,.gas-options{display:grid;gap:8px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.seg{grid-template-columns:1.35fr 1fr 1fr}
+.seg button{height:52px;border:2px solid var(--line);border-radius:12px;background:var(--panel);
+   font-size:16px;font-weight:700;cursor:pointer;color:var(--ink-soft)}
 .seg button:active{transform:scale(.98)}
-.seg button.on-install{border-color:var(--install);color:#fff;background:var(--install)}
-.seg button.on-uti{border-color:var(--uti);color:#fff;background:var(--uti)}
-.seg button.on-other{border-color:var(--unaccounted);color:#fff;background:var(--unaccounted)}
-.seg button.seg-wide{grid-column:1/-1}
+.seg button.on-install{border-color:#166B47;color:#fff;background:#166B47}
+.seg button.on-uti{border-color:#B43A00;color:#fff;background:#B43A00}
+.seg button.on-other{border-color:var(--ink-soft);color:#fff;background:var(--ink-soft)}
+#captureMain :is(.scanbtn,.locbtn,.read-actions button,#noGpsToggle){
+  min-height:46px;height:auto;padding:8px 12px;font-size:15px;border-radius:10px}
+#captureMain .locrow{margin-top:8px}
+#captureMain .loc{overflow-wrap:anywhere}
+#captureMain .gps-ready{font-weight:600;color:#166B47}
+#captureMain .gps-ready::before{content:"✓ "}
+#captureMain #noGpsToggle:not(.toggle-on){border:1px solid var(--line);background:transparent;color:var(--ink-soft)}
+.read-actions{margin-top:8px}
+#readWrap.hide + .read-actions #solarToggle{display:none}
+#readWrap.hide + .read-actions #noReadToggle{grid-column:1/-1}
+.gas-question{min-width:0;scroll-margin:90px}
+.gas-question legend{float:left;width:100%;font-size:17px;font-weight:750;margin-bottom:10px;padding:0}
+.gas-options{clear:both}
+#captureMain .gas-options label{display:flex;align-items:center;justify-content:center;gap:9px;margin:0;cursor:pointer;
+  min-height:52px;font-size:16px;background:var(--panel);border:2px solid var(--line);border-radius:12px}
+#captureMain .gas-options label:last-child{grid-column:1/-1}
+#captureMain .gas-options input{margin:0;min-height:0;width:20px;height:20px;accent-color:var(--accent-press)}
+#captureMain .gas-options label:has(:checked){border-color:var(--accent-press);color:var(--accent-press);background:var(--accent-soft)}
+#captureMain .gas-question[aria-invalid] label{border-color:#B43A00}
+.gas-error{margin-top:8px;color:#A13600;font-size:14px;font-weight:700}
+#captureMain #logStop,#finishDay{background:var(--accent-press);margin-top:12px}
+#captureMain #logStop:active,#finishDay:active{filter:brightness(.9)}
+#captureMain button:focus-visible,.today-order:focus-visible,.gas-options label:focus-within{
+  outline:3px solid var(--accent-press);outline-offset:2px}
+
+/* Review sheets share a pinned tally. The edit form and the live downtime
+   controls remain separate from the order buttons so late refreshes are safe. */
+:is(#todaySheet,#eodSheet) .card{padding:16px 14px 24px;scroll-padding-top:76px}
+:is(#todaySheet,#eodSheet) .eod-tally{position:sticky;top:-16px;z-index:2;background:var(--accent-soft);
+  color:var(--accent-press);padding:11px 12px;margin:10px 0 0;border-radius:10px;font-size:15px}
+#eodSheet .row2{grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;margin-bottom:16px}
+#eodSheet .row2 input{min-width:0;padding:0 8px;min-height:48px}
+#eodList .stopcard,.today-order{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+  padding:12px;margin:9px 0;box-shadow:none;overflow-wrap:anywhere}
+.today-order{display:block;width:100%;text-align:left;color:var(--ink);cursor:pointer;font:inherit}
+.today-order:active{background:var(--accent-soft)}
+.order-head{display:flex;align-items:center;gap:8px;font-size:16px}
+.order-head>span{font-size:12px;font-weight:800}
+.order-head time{margin-left:auto;color:var(--ink-soft);font-size:14px;font-variant-numeric:tabular-nums}
+.order-location{display:block;margin:3px 0;font-size:15px;font-weight:600}
+:is(#todaySheet,#eodSheet,#lookupSheet) .sc-sum{min-width:0;overflow-wrap:anywhere}
+:is(#todaySheet,#eodSheet,#lookupSheet) .sc-meta{font-size:14px}
+:is(#todaySheet,#eodSheet,#lookupSheet) .gas-summary{color:var(--ink)}
+:is(#todaySheet,#eodSheet) .mini{min-height:44px;padding:0 12px}
+:is(#todaySheet,#eodSheet) h2{display:flex;align-items:center;justify-content:space-between}
+#todaySheet .card:has(#todayTable.hide) > p{display:none}
+#eodList .edge-card{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:6px;background:var(--surface)}
+#eodList .edge-card > :is(.sc-head,:last-child),#eodList .edge-card > div:has(textarea):has(> div:not(.hide)){grid-column:1/-1}
+#eodList .edge-card .mini{font-size:14px;padding:0 8px}
+#eodList .sc-travel .mini{max-width:100%;height:auto;padding:7px 9px}
+:is(#todaySheet,#eodSheet) [data-f="cat"]{min-width:0;padding:0 4px}
+.close-day-actions{margin-top:12px;border-top:1px solid var(--line)}
+@media(max-width:360px){
+  #captureMain .seg button{font-size:15px;padding:0 4px}
+  #captureMain .scanbtn{padding:0 8px}
+  #captureMain .row2 button{font-size:14px}
+  #eodSheet .row2 label{font-size:12px}
+  #eodList .edge-card .mini{font-size:13px;padding:0 5px}
+}
 
 /* location + address rows */
 .loc{font-size:13px;color:var(--ink-soft);margin:8px 2px 0;min-height:18px}

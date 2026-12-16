@@ -2389,6 +2389,15 @@ against real days; `AGENTS.md` (The Audits pages, item 16) says which and why.
 | `noReadReason`    | string \| null      | why an install had no read (e.g. "Missing segments") |
 | `meterReadReceived` | number \| null    | second read for solar meters (delivered + received) |
 | `workType`        | `"boat"` \| `"land"` | which side of the operation logged it (blank = boat) |
+| `gasProximity` | string | `Y` or `N` for installs and UTIs, `UNVERIFIED` on UTIs only, blank for older or inapplicable rows |
+
+**Gas/propane proximity.** Both work modes ask for an explicit observation on each
+installation and UTI. A UTI reason never supplies the answer. The question resets
+on a new order. The phone and office use the same editor. Older clients can omit
+the field, and a partial update preserves the prior answer. The review distinguishes
+an unverified UTI from a missing observation. Both daily PDFs print only Y or N.
+The phone overlays queued corrections by stop id on server reads and PDF previews.
+An edit during closeout also invalidates the prefetched summary.
 
 **"Mark spot done" markers.** A `status` of `DONE` is a lightweight record made
 by the one-tap **Already installed here · mark spot** button on the web form: it
@@ -2426,15 +2435,19 @@ On the **map/viewer** they keep their own status chips, colors, and the `visited
 ### StopsArchive row  (one per removed stop → tab "StopsArchive")
 
 The **"remove from the log" archive** — a Stops row moved here (never hard-deleted)
-by `archiveStop`, and moved back by `restoreStop`. Columns are exactly
-`STOPS_HEADERS` plus three removal-metadata fields:
+by `archiveStop`, and moved back by `restoreStop`. The archive keeps the original stop
+columns through `workType`, then the three removal fields, then `gasProximity`.
+New stop fields must be appended after the metadata here. Both tabs gain their
+new trailing headers on the first write via `stopSheet`. Archive and restore map
+by header so the two layouts round-trip.
 
 | field       | type   | notes                                              |
 |-------------|--------|-----------------------------------------------------|
-| *(all Stop fields)* | | verbatim copy of the removed row                |
+| *(original Stop fields)* | | through `workType` in the original order |
 | `removedAt` | string | Toronto local `yyyy-MM-dd HH:mm:ss`, stamped by the spine |
 | `removedBy` | string | installer's name (phone), `"map viewer"` (map), blank (edit.html) |
 | `reason`    | string | optional free text, prompted at removal time        |
+| `gasProximity` | string | same observation as the live stop |
 
 Semantics (see "Removing a stop" below for the flow):
 - Because every stop-derived read (`pins`, `day`, `range`, `lookup`, `nearby`,
@@ -3044,6 +3057,7 @@ Rows older than 30 days are dropped by the nightly `clearDoneWorklistJob`
   "newJNumber": "J4729753",
   "oldJNumber": null,
   "noReadReason": null,
+  "gasProximity": "Y",
   "utiReason": null,
   "notes": ""
 }

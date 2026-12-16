@@ -6,6 +6,40 @@ export const enc = encodeURIComponent;
 export const esc  = v => String(v??'').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 export const attr = v => String(v??'').replace(/[&"<>]/g, c => ({'&':'&amp;','"':'&quot;','<':'&lt;','>':'&gt;'}[c]));
 
+// Shared by phone review and office corrections. Missing legacy answers are
+// distinct from an installer explicitly saying they couldn't verify a UTI.
+export function gasSummary(s){
+  if(s.status!=='INSTALLED' && s.status!=='UTI') return '';
+  const answer = s.gasProximity==='Y' ? 'Yes' : s.gasProximity==='N' ? 'No'
+    : s.gasProximity==='UNVERIFIED' ? 'Unable to verify' : 'Not recorded';
+  return '<span class="sc-meta gas-summary">Gas/propane · <b>'+answer+'</b></span>';
+}
+
+export function bindGasEditor(status, stop){
+  const label = document.createElement('label');
+  label.textContent = 'Is the meter near gas or propane?';
+  const select = document.createElement('select');
+  select.dataset.f = 'gasProximity';
+  select.innerHTML = '<option value="">Not recorded</option><option value="Y">Yes</option>'
+    + '<option value="N">No</option><option value="UNVERIFIED">Unable to verify</option>';
+  select.value = stop.gasProximity || '';
+  label.appendChild(select);
+  status.after(label);
+  function sync(){
+    const uti = status.value==='UTI';
+    label.hidden = !uti && status.value!=='INSTALLED';
+    label.classList.toggle('hide', label.hidden);
+    select.options[3].disabled = select.options[3].hidden = !uti;
+    if(label.hidden || (!uti && select.value==='UNVERIFIED')) select.value = '';
+    // Editing an unrelated field on an old log must never force a guess.
+    select.required = !label.hidden && (!!stop.gasProximity || status.value!==stop.status);
+    select.options[0].textContent = select.required ? 'Choose an answer' : 'Not recorded';
+  }
+  status.addEventListener('change', sync);
+  sync();
+  return select;
+}
+
 // Toast: looks up the page's #toast element (a no-op if the page has none).
 let toastTimer;
 export function toast(msg){

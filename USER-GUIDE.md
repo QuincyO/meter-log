@@ -86,16 +86,17 @@ Every stop follows the same rhythm: pick the status, fill the fields, check the 
 3. If you had to request this meter from dispatch, tap **Requested?** so it shows **Requested ✓**. That's all — the waiting time is worked out automatically at end of day.
 4. Fill in the fields for your status (below).
 5. Check the **Address / landmark** row (see "Address and GPS" below).
-6. Add a **Note** if anything is worth remembering.
-7. Tap **Log stop**. You'll see "Install logged ✓" / "UTI logged ✓" — or "Saved — will sync when online" if you have no signal. Both mean the stop is safe.
+6. For an installation or UTI, answer **Is the meter near gas or propane?** Tap **Yes** or **No** using your crew's usual judgment. If you can't check on a UTI, tap **Unable to verify**. The question starts blank for each order.
+7. Add a **Note** if anything is worth remembering.
+8. Tap **Log stop**. You'll see "Install logged ✓" / "UTI logged ✓" — or "Saved — will sync when online" if you have no signal. Both mean the stop is safe.
 
 ### INSTALLED
 
 - **New J#** — required; the app won't log without it.
 - **Old J#** — the meter you took out.
 - **Meter read** — the final read off the old meter.
-- Solar meter? Tap **Solar meter — add a second read** and enter the **Received read** as well (the button shows "Solar ✓ — delivered + received").
-- Can't read the meter? Tap **Meter unreadable? Save old J# instead**, pick **Why no read?** (Missing segments / Display blank / dead / Glass fogged / obstructed / Other), and enter the Old J#.
+- Solar meter? Tap **Solar meter** and enter the **Received read** as well.
+- Can't read the meter? Tap **Unreadable**, pick **Why no read?** (Missing segments / Display blank / dead / Glass fogged / obstructed / Other), and enter the Old J#.
 
 ### UTI (unable to install)
 
@@ -116,10 +117,9 @@ There's also the one-tap **Already installed here · mark spot** button: it drop
 
 ### Address and GPS
 
-- The app grabs your GPS position while you fill in the form; the grey line shows it ("Location: 44.9, -79.9 (±8 m)").
-- Tap **↻ Refresh** to fill the address field from GPS. The address is editable — fix it or type your own (a landmark is fine), and use the small **Unit** box for unit numbers.
+- Tap **↻ Refresh GPS** at the stop to record your position and fill the address. The address is editable — fix it or type your own (a landmark is fine), and use the small **Unit** box for unit numbers.
 - No signal? The stop keeps its GPS position with a blank address, and the app fills the address in by itself once you're back online. Spots you've been to before resolve even offline.
-- **No GPS at all?** If the phone can't get a fix (denied or no signal), tap **No GPS here? Log without coordinates** below the location line, then log as usual — the stop saves with a blank position (type an address so it's still findable). The toggle resets after each log, so it only affects the one stop.
+- **No GPS at all?** If the phone can't get a fix (denied or no signal), tap **Log without GPS** below the location line, then log as usual — the stop saves with a blank position (type an address so it's still findable). The toggle resets after each log, so it only affects the one stop.
 
 ### If a J number is already on another order
 
@@ -604,7 +604,7 @@ you how many addresses are cached or need lookup and which fallbacks are ready.
 
 ## Checking and fixing your logs
 
-- **Today's orders** — the day's tally and every stop so far. Tap a row and its card opens with a **Note** and a **Downtime** section ready to use, no Edit needed.
+- **Today's orders** — the day's tally and every stop so far. Check the gas/propane answer on the order and tap **Edit** inside the order to correct it. **Not recorded** means there is no answer on file. Tap an order to add a **Note** or **Downtime** directly. Tap **All orders** to return to the list.
 - **Note** (on the card) — one note for the work order. Put anything about the order here, including why there was downtime if you want to say. It saves by itself as you type.
 - **Downtime** (on the card) — tap **+ Add downtime**, enter the minutes and pick the reason. Add as many rows as you need; **✕** removes one. It saves by itself and sends when there's signal.
 - The note and the downtime list are the same ones **End of day** shows on that order. Add or change them in either place and the other follows, so there's no need to do the note in one screen and the downtime in the other.
@@ -672,7 +672,7 @@ Logging a delay is what takes it out of the unlogged pause time. Do that from **
 When the day's done, close it out — this files the day's record and produces the daily-log PDF. It works fully offline.
 
 1. Tap **End of day**.
-2. Skim the tally and stop list; tap any stop to fix it.
+2. Check the tally at the top. Each order shows the gas/propane answer. Tap **Edit** to correct it before you finish.
 3. Check the day's bookend times: **Departure time (left dock)** and **Returned to land** on a boat day; **Start time** and **End time** on a land day. They start filled in at **7:30 AM** and **4:00 PM** — type over either one on a day that ran differently. (If times were already saved for the day, those show instead.)
 4. Do the **travel review**. Each order's card has two fold-out rows: **▸ Note** (the note for that work order) and **▸ Downtime: … · travel in …**. Open the Downtime row: the app shows the gap since the order before, and the untouched part counts as travel. Tap **+ Add downtime** and enter minutes + a reason to carve out anything that wasn't travel (a lunch on the water, a wait). If you flagged a stop **Requested ✓**, a **Dispatch** row is already filled in with the calculated wait — adjust it if it's off. Anything you added from **Today's orders** during the day is already here, so you only fill in what's missing.
    - On a land day there is a **Before first order** card at the top of the list and an **After last order** card at the bottom. Use them for downtime that belongs to no work order: the morning before you reached the first order, or anything after the last one. Open **▸ Downtime**, tap **+ Add downtime**, enter minutes and a reason. On the PDF these minutes count in the delay totals and print under them on their own "Before first work order" and "After last work order" lines, not on any order's row. Downtime you added with no work order prints on a "Not tied to a WO#" line.
@@ -683,6 +683,8 @@ When the day's done, close it out — this files the day's record and produces t
 7. Tap **Finish day** — "Day closed ✓ · PDF downloaded". Offline it's "Day closed offline ✓ · PDF downloaded — will sync when online": the PDF still appears, and the close syncs itself later.
 
 The PDF is built on the phone (no signal needed) and lands in the phone's downloads. Boat days print the boat template with the travel column; Land days print the land template with per-work-order delay columns.
+
+Both daily logs have a **Gas/Propane** column for each installation and UTI. **Y** means yes and **N** means no. A blank cell means the installer couldn't verify proximity or the order has no recorded answer.
 
 Need the paper before the day's over? **Generate daily log (draft)** builds the same PDF without closing anything.
 
