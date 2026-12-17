@@ -684,7 +684,7 @@ When the day's done, close it out — this files the day's record and produces t
 
 The PDF is built on the phone (no signal needed) and lands in the phone's downloads. Boat days print the boat template with the travel column; Land days print the land template with per-work-order delay columns.
 
-Both daily logs have a **Gas/Propane** column for each installation and UTI. **Y** means yes and **N** means no. A blank cell means the installer couldn't verify proximity or the order has no recorded answer.
+Both daily logs ask **Gas/Propane Compliant?** If you answered **No** at capture, the meter isn't too close and the PDF shows **Y** (compliant). If you answered **Yes**, the meter is too close and the PDF shows **N** (noncompliant). The cell stays blank for **Unable to verify** or a missing answer.
 
 Need the paper before the day's over? **Generate daily log (draft)** builds the same PDF without closing anything.
 

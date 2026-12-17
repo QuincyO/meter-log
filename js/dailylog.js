@@ -47,11 +47,13 @@ const THEAD_H = 18;                  // table header row height
 const BROW_H  = 16;                  // body row height
 const FOOTER_H = 20;
 
-const TABLE_COLS = ['#','WO#','Old J #','New J # (or UTI reason)','Address','Island Name','Meter Read','Gas/Propane','Travel (min)'];
+const GAS_HEADER = 'Gas/Propane\nCompliant?';
+const TABLE_COLS = ['#','WO#','Old J #','New J # (or UTI reason)','Address','Island Name','Meter Read',GAS_HEADER,'Travel (min)'];
 
-// Only an observed No prints N. Unverified UTIs and old logs print blank.
+// Capture asks "too close?" while the paper asks "compliant?". Invert only
+// explicit observations here so missing and unverified answers stay blank.
 function gasCell(stop){
-  return stop.gasProximity==='Y' || stop.gasProximity==='N' ? stop.gasProximity : '';
+  return stop.gasProximity==='Y' ? 'N' : stop.gasProximity==='N' ? 'Y' : '';
 }
 
 // Header grid boxes: [col, row, colspan, rowspan, label, valueKey]. Row/col are
@@ -189,7 +191,9 @@ export function renderDailyLog(summary){
       // every cell after the first filled black.
       doc.setFillColor(238, 241, 245);
       doc.rect(bodyX[i], yy, bodyW[i], THEAD_H, 'FD');
-      put(bodyX[i], yy, bodyW[i], THEAD_H, t, { bold:true, size:7.5, align:'center' });
+      const lines = t.split('\n'), lineH = THEAD_H / lines.length;
+      lines.forEach((line,j) => put(bodyX[i], yy+j*lineH, bodyW[i], lineH, line,
+        { bold:true, size:7.5, align:'center' }));
     });
     return yy + THEAD_H;
   };
@@ -277,10 +281,10 @@ const LAND_DELAY_LABELS = {
   TRUCK_ISSUES:'Truck\nIssues', ASSIST:'Assist.', OTHER:'Other', URGENT_EER:'Urgent\nEER'
 };
 // Width proportions: 7 identity columns + 10 delay columns (scaled to the page).
-const LAND_COLW_RAW = [52, 35, 122, 72, 96, 40, 34].concat(LAND_DELAY_COLS.map(() => 33));
+const LAND_COLW_RAW = [52, 35, 122, 72, 96, 50, 34].concat(LAND_DELAY_COLS.map(() => 33));
 // Same, when summary.showOldJ === true adds the optional Old J# identity column:
 // House / Address and Meter Read / Notes give up width to make room for it.
-const LAND_OLDJ_COLW_RAW = [52, 35, 96, 70, 68, 86, 40, 34].concat(LAND_DELAY_COLS.map(() => 33));
+const LAND_OLDJ_COLW_RAW = [52, 35, 96, 70, 68, 86, 50, 34].concat(LAND_DELAY_COLS.map(() => 33));
 const LAND_HEAD_H  = 24;   // Name/Date/Sign/Weather strip + DELAYS (MIN) title
 const LAND_THEAD_H = 24;   // column-label row (two-line delay labels)
 const LAND_ROW_H   = 16;
@@ -387,7 +391,7 @@ export function renderLandDailyLog(summary){
   // ── column-label row (repeated on page breaks) ─────────────────────────────
   const HEAD_LABELS = ['WO#','Unit','House / Address','New J#']
     .concat(showOldJ ? ['Old J#'] : [])
-    .concat(['Meter Read / Notes','Gas /\nPropane','C /\nUTI'])
+    .concat(['Meter Read / Notes',GAS_HEADER,'C /\nUTI'])
     .concat(LAND_DELAY_COLS.map(c => LAND_DELAY_LABELS[c]));
   const drawTableHead = (yy) => {
     HEAD_LABELS.forEach((t, i) => {

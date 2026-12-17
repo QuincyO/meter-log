@@ -79,10 +79,10 @@ test('pending edits follow stop id and FIFO order even for repeat work orders',(
 });
 
 for(const [mode, showOldJ] of [['land',false],['land',true],['boat',false]]){
-  test(mode+' PDF (old J option '+showOldJ+') aligns Y/N and repeats the heading after a page break',()=>{
+  test(mode+' PDF (old J option '+showOldJ+') prints compliance, the inverse of proximity, on both statuses',()=>{
     const stops = Array.from({length:40},(_,i)=>({
-      id:String(i),workOrderId:'WO'+i,status:i===0?'INSTALLED':'UTI',
-      gasProximity:['Y','N','UNVERIFIED'][i],timestamp:'2026-12-16 09:00:00'
+      id:String(i),workOrderId:'WO'+i,status:i<2?'INSTALLED':'UTI',
+      gasProximity:['Y','N','N','Y','UNVERIFIED',''][i],timestamp:'2026-12-16 09:00:00'
     }));
     const summary = buildLocalSummary({stops,workType:mode,date:'2026-12-16'});
     const drawn = []; let page=1;
@@ -96,10 +96,12 @@ for(const [mode, showOldJ] of [['land',false],['land',true],['boat',false]]){
     }
     globalThis.window={jspdf:{jsPDF:Pdf}};
     try { renderDailyLog({...summary,showOldJ}); } finally {delete globalThis.window;}
-    const headers=drawn.filter(v=>v.t===(mode==='land'?'Propane':'Gas/Propane'));
+    const headers=drawn.filter(v=>v.t==='Gas/Propane');
     assert.deepEqual(headers.map(h=>h.page),[1,2]);
+    assert.deepEqual(drawn.filter(v=>v.t==='Compliant?').map(v=>v.x),headers.map(h=>h.x));
     const answers=drawn.filter(v=>v.t==='Y'||v.t==='N');
-    assert.deepEqual(answers.map(v=>v.t),['Y','N']);
+    assert.deepEqual(answers.map(v=>v.t),['N','Y','Y','N']);
+    assert.deepEqual(stops.slice(0,5).map(s=>s.gasProximity),['Y','N','N','Y','UNVERIFIED']);
     answers.forEach((v,i)=>{
       assert.equal(v.x,headers[0].x);
       assert.equal(v.y,drawn.find(w=>w.t==='WO'+i).y);

@@ -2395,7 +2395,11 @@ against real days; `AGENTS.md` (The Audits pages, item 16) says which and why.
 installation and UTI. A UTI reason never supplies the answer. The question resets
 on a new order. The phone and office use the same editor. Older clients can omit
 the field, and a partial update preserves the prior answer. The review distinguishes
-an unverified UTI from a missing observation. Both daily PDFs print only Y or N.
+an unverified UTI from a missing observation. Both daily PDFs ask the opposite
+question, **Gas/Propane Compliant?** Only `gasCell` in `js/dailylog.js` inverts
+the observation. A stored Y (too close) prints N, a stored N prints Y, and
+unverified or missing answers print blank. Keep capture, edits and storage in
+the original proximity direction so existing records reprint correctly.
 The phone overlays queued corrections by stop id on server reads and PDF previews.
 An edit during closeout also invalidates the prefetched summary.
 
